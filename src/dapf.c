@@ -123,6 +123,78 @@ static int dapf_init_t8110(const char *path, u64 base, int node)
     }
 }
 
+/*
+ * The A12's DAPFs are nodes of their own ("dapf,t8020") whose "filter" lists
+ * up to 16 (start, length) slices. As iOS's AppleDAPF programs them: each
+ * slice with bit 63 set on its start at 0x100 + 0x18 * n, the range they
+ * span at 0x4, then enable and lock. iBoot does this before iOS starts.
+ */
+#define DAPF_A12_SLICES   16
+#define DAPF_A12_CTRL     0x00
+#define DAPF_A12_START    0x04
+#define DAPF_A12_SIZE     0x0c
+#define DAPF_A12_SLICE(n) (0x100 + 0x18 * (n))
+#define DAPF_A12_VALID    BIT(63)
+#define DAPF_A12_LOCK     BIT(31)
+#define DAPF_A12_ENABLE   0x80000001
+
+static void dapf_write64(u64 addr, u64 val)
+{
+    write32(addr, val);
+    write32(addr + 4, val >> 32);
+}
+
+static int dapf_init_t8020_filter(const char *path, u64 base, int node)
+{
+    u32 length;
+    const u32 *filter = adt_getprop(adt, node, "filter", &length);
+
+    if (!filter || !length || length % 16 || length / 16 > DAPF_A12_SLICES) {
+        printf("dapf: Error getting ADT node %s property filter.\n", path);
+        return -1;
+    }
+
+    /* Locked by an earlier stage: iOS takes it as it is if enabled */
+    u32 ctrl = read32(base + DAPF_A12_CTRL);
+    if (ctrl & DAPF_A12_LOCK)
+        return (ctrl & BIT(0)) ? 0 : -1;
+
+    int count = length / 16;
+    u64 start[DAPF_A12_SLICES], size[DAPF_A12_SLICES];
+    u64 lo = ~0ULL, hi = 0;
+
+    for (int i = 0; i < count; i++) {
+        start[i] = filter[4 * i] | ((u64)filter[4 * i + 1] << 32);
+        size[i] = filter[4 * i + 2] | ((u64)filter[4 * i + 3] << 32);
+    }
+
+    for (int i = 0; i < count; i++) {
+        if ((start[i] | size[i]) & 0xf || (start[i] + size[i]) >> 36) {
+            printf("dapf: %s slice %d is invalid\n", path, i);
+            return -1;
+        }
+        lo = min(lo, start[i]);
+        hi = max(hi, start[i] + size[i]);
+    }
+
+    for (int i = 0; i < count; i++) {
+        dapf_write64(base + DAPF_A12_SLICE(i), start[i] | DAPF_A12_VALID);
+        dapf_write64(base + DAPF_A12_SLICE(i) + 8, size[i]);
+    }
+
+    lo &= ~0xfffULL;
+    hi = ALIGN_UP(hi, 0x1000);
+    dapf_write64(base + DAPF_A12_SIZE, hi - lo);
+    dapf_write64(base + DAPF_A12_START, lo);
+    write32(base + DAPF_A12_CTRL, DAPF_A12_ENABLE);
+
+    if (read32(base + DAPF_A12_CTRL) != DAPF_A12_ENABLE) {
+        printf("dapf: %s did not enable\n", path);
+        return -1;
+    }
+    return 0;
+}
+
 int dapf_init(const char *path, int index)
 {
     int ret;
@@ -145,7 +217,9 @@ int dapf_init(const char *path, int index)
         return -1;
     }
 
-    if (adt_is_compatible(adt, node, "dart,t8020")) {
+    if (adt_is_compatible(adt, node, "dapf,t8020")) {
+        ret = dapf_init_t8020_filter(path, base, node);
+    } else if (adt_is_compatible(adt, node, "dart,t8020")) {
         ret = dapf_init_t8020(path, base, node);
     } else if (adt_is_compatible(adt, node, "dart,t6000")) {
         ret = dapf_init_t8020(path, base, node);
@@ -171,8 +245,13 @@ struct entry {
 };
 
 struct entry dapf_entries[] = {
-    {"/arm-io/dart-aop", 1}, {"/arm-io/dart-mtp", 1},  {"/arm-io/dart-pmp", 1},
-    {"/arm-io/dart-isp", 5}, {"/arm-io/dart-isp0", 5}, {NULL, -1},
+    {"/arm-io/dart-aop", 1},
+    {"/arm-io/dart-mtp", 1},
+    {"/arm-io/dart-pmp", 1},
+    {"/arm-io/dart-isp", 5},
+    {"/arm-io/dart-isp0", 5},
+    {"/arm-io/dapf-aop", 0},
+    {NULL, -1},
 };
 
 int dapf_init_all(void)
