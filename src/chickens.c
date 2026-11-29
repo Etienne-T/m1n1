@@ -169,6 +169,8 @@ const struct midr_part_info midr_parts[] = {
     {MIDR_PART_T8015_MISTRAL, "A11 Mistral", init_t8015_mistral, &features_a11},
     {MIDR_PART_T8020_VORTEX, "A12 Vortex", init_t8020_vortex, &features_a12},
     {MIDR_PART_T8020_TEMPSET, "A12 Tempest", init_t8020_tempest, &features_a12},
+    {MIDR_PART_T8027_VORTEX, "A12X/Z Vortex", init_t8020_vortex, &features_a12},
+    {MIDR_PART_T8027_TEMPSET, "A12X/Z Tempest", init_t8020_tempest, &features_a12},
     {MIDR_PART_T8030_LIGHTNING, "A13 Lightning", NULL, &features_a13},
     {MIDR_PART_T8030_THUNDER, "A13 Thunder", NULL, &features_a13},
     {MIDR_PART_T8103_FIRESTORM, "M1 Firestorm", init_t8103_firestorm, &features_m1},
