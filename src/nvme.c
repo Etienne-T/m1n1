@@ -465,6 +465,11 @@ static bool nvme_exec_command(struct nvme_queue *q, struct nvme_command *cmd, u6
 
 bool nvme_init(void)
 {
+    if (chip_id == T8027) {
+        printf("nvme: T8027 ANS/NVMe initialization is not validated\n");
+        return false;
+    }
+
     if (nvme_initialized) {
         printf("nvme: already initialized\n");
         return true;
