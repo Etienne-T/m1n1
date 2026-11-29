@@ -158,7 +158,8 @@ void aic_init(void)
     }
 
     if (chip_id == T8027) {
-        printf("AIC: T8027 interrupt controller layout is not validated; refusing initialization\n");
+        printf(
+            "AIC: T8027 interrupt controller layout is not validated; refusing initialization\n");
         return;
     }
 
