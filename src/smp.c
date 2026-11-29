@@ -319,6 +319,9 @@ void smp_start_secondaries(void)
         case T8030: // A13: PMGR CPU start at 0xd4004/0xd4008 as on A11
             cpu_start_off = CPU_START_OFF_S8000;
             break;
+        case T8027:
+            printf("smp: T8027 CPU start layout is not validated\n");
+            return;
         case T8103:
         case T6000:
         case T6001:
