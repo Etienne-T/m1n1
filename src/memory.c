@@ -477,8 +477,14 @@ static void mmu_add_default_mappings(void)
      */
     mmu_add_mapping(ram_base, ram_base, mem_size_actual, MAIR_IDX_NORMAL, PERM_RWX);
 
-    /* Unmap carveout regions */
-    mcc_unmap_carveouts();
+    /*
+     * Unmap carveout regions. Where the memory controller's carveouts cannot
+     * be read, leave everything above normal RAM unmapped: iBoot protects
+     * carveouts there (the coprocessors' firmware among them), and speculative
+     * accesses into a protected one end in an SError.
+     */
+    if (mcc_unmap_carveouts() < 0 && mem_size_actual > ram_size)
+        mmu_rm_mapping(ram_base + ram_size, mem_size_actual - ram_size);
 
     /*
      * Remap m1n1 executable code as RX.
