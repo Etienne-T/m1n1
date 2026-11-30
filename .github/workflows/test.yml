@@ -18,9 +18,9 @@ jobs:
             compiler: gcc
           - os: ubuntu-24.04
             compiler: llvm
-          - os: macos-15
-            compiler: llvm-brew
-          - os: macos-26
+          # An Intel Mac: GitHub is short of arm64 Mac runners and drops a job
+          # that gets none within 15 minutes, which failed main's runs.
+          - os: macos-15-intel
             compiler: llvm-brew
 
     steps:
