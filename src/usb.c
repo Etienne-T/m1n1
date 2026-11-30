@@ -616,6 +616,11 @@ void usb_init(void)
     if (usb_is_initialized)
         return;
 
+    if (chip_id == T8027) {
+        printf("usb: T8027 USB/ATC/Type-C initialization is not validated\n");
+        return;
+    }
+
     /*
      * M3/M4 models do not use i2c, but instead SPMI with a new controller.
      * We can get USB going for now by just bringing up the phys.

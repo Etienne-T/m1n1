@@ -3259,6 +3259,11 @@ static int dt_setup_mtd_phram(void)
 
 int kboot_prepare_dt(void *fdt)
 {
+    if (chip_id == T8027) {
+        printf("kboot: T8027 device-tree preparation is not validated\n");
+        return -1;
+    }
+
     if (dt) {
         free(dt);
         dt = NULL;
@@ -3407,6 +3412,11 @@ int kboot_prepare_dt(void *fdt)
 
 int kboot_boot(void *kernel)
 {
+    if (chip_id == T8027) {
+        printf("kboot: T8027 kernel boot integration is not validated\n");
+        return -1;
+    }
+
     mcc_enable_cache();
     tunables_apply_static();
     clk_init();

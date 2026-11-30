@@ -609,6 +609,11 @@ int display_configure(const char *config)
 
 int display_init(void)
 {
+    if (chip_id == T8027) {
+        printf("display: T8027 display initialization is not validated\n");
+        return -1;
+    }
+
     const char *disp_path;
     if (adt_is_compatible(adt, 0, "J180dAP") || adt_is_compatible(adt, 0, "J475dAP"))
         disp_path = "/arm-io/dispext4";
