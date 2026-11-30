@@ -2,7 +2,6 @@
 
 #include "pmgr.h"
 #include "adt.h"
-#include "soc.h"
 #include "string.h"
 #include "types.h"
 #include "utils.h"
@@ -381,11 +380,6 @@ int pmgr_power_on(int die, const char *name)
 
 int pmgr_init(void)
 {
-    if (chip_id == T8027) {
-        printf("pmgr: T8027 power management is not validated; refusing initialization\n");
-        return -1;
-    }
-
     int node = adt_path_offset(adt, "/arm-io");
     if (node < 0) {
         printf("pmgr: Error getting /arm-io node\n");

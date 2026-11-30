@@ -38,11 +38,6 @@ static struct sep_dev {
 
 int sep_init(void)
 {
-    if (chip_id == T8027) {
-        printf("sep: T8027 SEP mailbox initialization is not validated\n");
-        return -1;
-    }
-
     const char *path = "/arm-io/sep";
     int sep_path[8];
 
