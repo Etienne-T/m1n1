@@ -3259,11 +3259,6 @@ static int dt_setup_mtd_phram(void)
 
 int kboot_prepare_dt(void *fdt)
 {
-    if (chip_id == T8027) {
-        printf("kboot: T8027 device-tree preparation is not validated\n");
-        return -1;
-    }
-
     if (dt) {
         free(dt);
         dt = NULL;
@@ -3288,8 +3283,10 @@ int kboot_prepare_dt(void *fdt)
         bail("FDT: couldn't add reservation for m1n1\n");
 
     /* A13 (chip 0x8030) uses features_unknown, whose false apple_sysregs_unlocked
-     * does NOT imply the M4-only CTRR registers exist; they trap at EL1 on N104. */
-    if (chip_id != 0x8020 && chip_id != 0x8030 && !cpu_features->apple_sysregs_unlocked) {
+     * does NOT imply the M4-only CTRR registers exist; they trap at EL1 on N104.
+     * A12X/Z (0x8027) has the A12's Vortex/Tempest cores. */
+    if (chip_id != 0x8020 && chip_id != 0x8027 && chip_id != 0x8030 &&
+        !cpu_features->apple_sysregs_unlocked) {
         // On M4* / A18 Pro / M5*, there is a CTRR instance left enabled only
         // on the secondary (non-boot) cores. Add a reserved-memory region to
         // prevent Linux from crashing when allocating this memory and writing
@@ -3300,7 +3297,7 @@ int kboot_prepare_dt(void *fdt)
             printf("WARNING: M4+ SMP-RO is large (48KB)");
         if (fdt_add_mem_rsv(dt, ro_start, ro_end - ro_start))
             bail("FDT: couldn't add reservation for M4+ SMP-RO CTRR area\n");
-    } else if (chip_id == 0x8020 || chip_id == 0x8030) {
+    } else if (chip_id == 0x8020 || chip_id == 0x8027 || chip_id == 0x8030) {
         printf("FDT: skipping M4-only CTRR reservation on A12/A13\n");
     }
 
@@ -3412,11 +3409,6 @@ int kboot_prepare_dt(void *fdt)
 
 int kboot_boot(void *kernel)
 {
-    if (chip_id == T8027) {
-        printf("kboot: T8027 kernel boot integration is not validated\n");
-        return -1;
-    }
-
     mcc_enable_cache();
     tunables_apply_static();
     clk_init();

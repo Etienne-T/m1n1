@@ -38,10 +38,5 @@ void clk_set_mca_muxes(void)
 
 void clk_init(void)
 {
-    if (chip_id == T8027) {
-        printf("CLK: T8027 MCA clock setup is not validated\n");
-        return;
-    }
-
     clk_set_mca_muxes();
 }

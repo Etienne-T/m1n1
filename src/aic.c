@@ -4,7 +4,6 @@
 #include "adt.h"
 #include "aic_regs.h"
 #include "assert.h"
-#include "soc.h"
 #include "utils.h"
 
 #define MASK_REG(x) (4 * ((x) >> 5))
@@ -154,12 +153,6 @@ void aic_init(void)
 
     if (node < 0) {
         printf("AIC node not found!\n");
-        return;
-    }
-
-    if (chip_id == T8027) {
-        printf(
-            "AIC: T8027 interrupt controller layout is not validated; refusing initialization\n");
         return;
     }
 
