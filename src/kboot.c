@@ -1323,6 +1323,28 @@ static int dt_set_wifi(void)
     if (node < 0)
         return 0;
 
+    u32 len;
+
+    /*
+     * brcmfmac picks its firmware by brcm,board-type. A board's DT may name
+     * the module itself; otherwise take it from the ADT's module-instance
+     * (e.g. pegasusk on the D211), so boards that share one DT each still
+     * load their own module's firmware.
+     */
+    if (!fdt_getprop(dt, node, "brcm,board-type", NULL)) {
+        const char *module = adt_getprop(adt, anode, "module-instance", &len);
+        if (module && len > 1 && strnlen(module, len) < len) {
+            char board_type[64];
+            snprintf(board_type, sizeof(board_type), "apple,%s", module);
+            if (fdt_setprop_string(dt, node, "brcm,board-type", board_type) < 0)
+                printf("FDT: couldn't set brcm,board-type\n");
+            else
+                printf("FDT: Wi-Fi board type %s from the ADT\n", board_type);
+        } else {
+            printf("ADT: wlan has no module-instance\n");
+        }
+    }
+
     /* Macs carry an antenna SKU; iPhones and iPads have none. */
     uint8_t info[16];
     if (ADT_GETPROP_ARRAY(adt, anode, "wifi-antenna-sku-info", info) >= 0) {
@@ -1331,7 +1353,6 @@ static int dt_set_wifi(void)
         fdt_setprop_string(dt, node, "apple,antenna-sku", antenna);
     }
 
-    u32 len;
     const u8 *cal_blob = adt_getprop(adt, anode, "wifi-calibration-msf", &len);
 
     if (!cal_blob || !len) {
