@@ -17,6 +17,9 @@ _start:
     cpsid   aif, #0x13          @ SVC, IRQ/FIQ/abort masked
     mov     r8, r0              @ boot arguments
 
+    /* Preserve dirty data left by iBoot before the first uncached store. */
+    bl      dcache_clean_inv_all_nostack
+
     /* A word holding a symbol reads as its link address until it is relocated */
     adr     r4, _start
     ldr     r5, .L_start
