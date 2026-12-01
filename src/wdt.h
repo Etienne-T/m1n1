@@ -5,5 +5,9 @@
 
 void wdt_disable(void);
 void wdt_reboot(void);
+#ifdef __arm__
+void wdt_proxy_connected(void);
+void wdt_handover(void);
+#endif
 
 #endif

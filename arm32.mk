@@ -37,6 +37,20 @@ BASE_CFLAGS := -O2 -Wall -g -Wundef -Werror=strict-prototypes -fno-common -fno-P
 	-Wno-format -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast \
 	$(EXTRA_CFLAGS)
 
+# A32_EARLY_WDT_SECS: arm the watchdog at entry (max 178); the proxy disarms
+# it when the host first talks to it. A32_WDT_LINUX_SECS: re-arm it for the
+# next stage instead of disarming (0 = disarm). A32_WDT_BASE: the watchdog
+# (wdt-version 1 chips: 0x3f103020).
+A32_EARLY_WDT_SECS ?= 0
+A32_WDT_LINUX_SECS ?= 0
+A32_WDT_BASE ?= 0x3f103020
+ifneq ($(A32_EARLY_WDT_SECS),0)
+BASE_CFLAGS += -DA32_EARLY_WDT_SECS=$(A32_EARLY_WDT_SECS) -DA32_WDT_BASE=$(A32_WDT_BASE)
+endif
+ifneq ($(A32_WDT_LINUX_SECS),0)
+BASE_CFLAGS += -DA32_WDT_LINUX_SECS=$(A32_WDT_LINUX_SECS) -DA32_WDT_BASE=$(A32_WDT_BASE)
+endif
+
 CFLAGS := $(BASE_CFLAGS)
 
 LDFLAGS := -EL -marmelf --no-undefined -X -Bsymbolic \
