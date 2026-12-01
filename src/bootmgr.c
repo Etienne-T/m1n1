@@ -40,11 +40,21 @@ const char *bootmgr_board(void)
     static char board[32];
     const char *target = adt_getprop(adt, 0, "target-type", NULL);
 
+#ifdef __arm__
+    /* Older ADTs have just the board compatible ("N42AP") and model ("iPhone5,2"). */
+    bool from_compatible = !target;
+    if (from_compatible)
+        target = adt_getprop(adt, 0, "compatible", NULL);
+#endif
     if (!target)
         return NULL;
     size_t i;
     for (i = 0; target[i] && i < sizeof(board) - 1; i++)
         board[i] = tolower(target[i]);
+#ifdef __arm__
+    if (from_compatible && i > 2 && board[i - 2] == 'a' && board[i - 1] == 'p')
+        i -= 2;
+#endif
     board[i] = 0;
     return board;
 }

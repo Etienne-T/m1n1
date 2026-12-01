@@ -244,6 +244,7 @@ typedef u64 ktime_t;
 #define BUILD_BUG_ON(c)         _Static_assert(!(c), #c)
 
 struct device;
+#define dev_dbg(dev, ...) ((void)0)
 #define dev_err(dev, ...)  printf("sftl: " __VA_ARGS__)
 #define dev_warn(dev, ...) printf("sftl: " __VA_ARGS__)
 #define dev_info(dev, ...) printf("sftl: " __VA_ARGS__)

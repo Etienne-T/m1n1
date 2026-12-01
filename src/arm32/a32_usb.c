@@ -6,6 +6,7 @@
  * kernel, so it is brought up here the way the chip's own firmware does.
  */
 
+#include "a32_pmgr.h"
 #include "../adt.h"
 #include "../iodev.h"
 #include "../memory.h"
@@ -46,8 +47,6 @@
 #define PMGR_A6_UPERF   0x1084
 #define PMGR_A6_USB_OTG 0x1088
 #define PMGR_A6_USBREG  0x109c
-
-#define PMGR_GATE_ON 0xf
 
 #define DWC2_PCGCTL          0xe00
 #define DWC2_PCGCTL_STOPPCLK BIT(0)
@@ -103,25 +102,6 @@ struct iodev iodev_usb_vuart = {
 USB_IODEV_WRAPPER(pri, CDC_ACM_PIPE_0)
 USB_IODEV_WRAPPER(sec, CDC_ACM_PIPE_1)
 
-/* Ask for a power state in bits 3:0 and wait for bits 7:4 to follow, as XNU does */
-static int pmgr_gate_on(u64 reg)
-{
-    u32 v = read32(reg);
-
-    if ((v & 0xff) == 0xff)
-        return 0;
-
-    write32(reg, (v & ~0x10f) | PMGR_GATE_ON);
-    for (int n = 0; n < 1000; n++) {
-        v = read32(reg);
-        if (!((v ^ (v >> 4)) & 0xf))
-            return 0;
-        udelay(1);
-    }
-    printf("usb: power state at 0x%lx stuck at 0x%x\n", reg, v);
-    return -1;
-}
-
 static bool get_usb_pmgr_gates(u32 *uperf, u32 *usb_otg, u32 *usbreg)
 {
     switch (chip_id) {
@@ -172,8 +152,8 @@ static int usb_phy_init(int phy_node, u64 phy, u64 dwc2_regs)
             return -1;
         }
         /* The chip's own firmware enables these parents in this order */
-        if (pmgr_gate_on(pmgr + uperf_off) || pmgr_gate_on(pmgr + otg_off) ||
-            pmgr_gate_on(pmgr + reg_off))
+        if (a32_pmgr_gate_on(pmgr + uperf_off) || a32_pmgr_gate_on(pmgr + otg_off) ||
+            a32_pmgr_gate_on(pmgr + reg_off))
             return -1;
     } else {
         printf("usb: unknown chip 0x%x, keeping the power states the boot stage left\n", chip_id);
