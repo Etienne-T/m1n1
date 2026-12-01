@@ -943,6 +943,9 @@ static int dt_set_touchscreen(void)
         {"ext-multi-touch-calibration", "apple,z2-ext-cal-blob"},
         {"pressure-effect-correction", "apple,z2-pressure-cal-blob"},
         {"prox-calibration", "apple,z2-prox-cal-blob"},
+        /* iPad 8 (K1F19,9): its full-scale and Kona calibrations. */
+        {"pbr-calibration", "apple,z2-pbr-cal-blob"},
+        {"kona-2h-calibration", "apple,z2-kona-2h-cal-blob"},
         /* iPhone X (hid-transport,k1): the 3D Touch calibrations its firmware loads. */
         {"luna-force-calibration", "apple,luna-force-calibration"},
         {"luna-pixel-map", "apple,luna-pixel-map"},
