@@ -2164,6 +2164,11 @@ static int dt_reserve_asc_firmware(const char *adt_path, const char *adt_path_al
     u32 segments_len;
 
     seg = adt_getprop(adt, node, "segment-ranges", &segments_len);
+    if (!seg) {
+        /* Nothing loaded it (e.g. SmartIO on the A12's DFU route): the OS does */
+        printf("ADT: %s has no firmware segments\n", adt_path);
+        return 0;
+    }
     unsigned int num_maps = segments_len / sizeof(*seg);
 
     for (unsigned i = 0; i < num_maps; i++) {
@@ -2619,6 +2624,13 @@ static int dt_setup_sio(void)
 
         char adt_path[16];
         snprintf(adt_path, sizeof(adt_path), "/arm-io/%s", sio_names[i]);
+
+        /* Only a firmware the boot loader started can be used: leave it off otherwise */
+        int adt_node = adt_path_offset(adt, adt_path);
+        if (adt_node < 0 || !adt_getprop(adt, adt_node, "segment-ranges", NULL)) {
+            printf("FDT: %s has no resident firmware, leaving it disabled\n", sio_names[i]);
+            continue;
+        }
 
         if (dt_reserve_asc_firmware(adt_path, NULL, sio_names[i], true, 0))
             continue;

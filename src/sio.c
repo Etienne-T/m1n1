@@ -4,6 +4,8 @@
 #include "errno.h"
 #include "malloc.h"
 #include "sio.h"
+#include "soc.h"
+#include "string.h"
 #include "types.h"
 #include "utils.h"
 
@@ -86,7 +88,7 @@ struct copy_rule {
     bool keyed;
     int blobsize;
     u32 nkeys;
-    const char *keys[9];
+    const char *keys[10];
 };
 
 #define SPACER "\xff\xff\xff\xff"
@@ -160,9 +162,27 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
         goto err;
     }
 
+    /*
+     * The A12's SmartIO firmware (iOS 17 and later, AppleSmartIO2) takes six
+     * shim records of 36 bytes, a QSPI slot after the audio one and a
+     * power-gate word behind each (-1: none), and a QSPI device type. Its
+     * own shim names are SPI, UART, AUDIO, QSPI, ...
+     */
+    bool smartio2 = chip_id == T8020 || chip_id == T8027;
+
     for (int i = 0; i < (int)ARRAY_SIZE(copy_rules); i++) {
-        struct copy_rule *rule = &copy_rules[i];
+        struct copy_rule local_rule = copy_rules[i];
+        struct copy_rule *rule = &local_rule;
         u32 len;
+
+        if (smartio2 && rule->fw_param == PARAM_DMASHIM_DATA) {
+            const char *keys[] = {"SSPI", "SUAR", "SAUD", "SQSP", "ADMA", "AAUD", NULL};
+            memcpy(rule->keys, keys, sizeof(keys));
+        } else if (smartio2 && rule->fw_param == PARAM_DEVICE_TYPE) {
+            const char *keys[] = {"dSPI", "dUAR", "dMCA", "dDPA", "dPDM",
+                                  "dALE", "dAMC", "dAPD", "dQSP", NULL};
+            memcpy(rule->keys, keys, sizeof(keys));
+        }
 
         if (!rule->prop) {
             if (!add_fwdata(siodata, rule->blobsize, rule->fw_param))
@@ -186,7 +206,9 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
         }
 
         int nkeys = find_key_index(rule->keys, 0);
-        u8 *sio_blob = add_fwdata(siodata, nkeys * rule->blobsize, rule->fw_param);
+        bool gate_word = smartio2 && rule->fw_param == PARAM_DMASHIM_DATA;
+        u32 stride = rule->blobsize + (gate_word ? 4 : 0);
+        u8 *sio_blob = add_fwdata(siodata, nkeys * stride, rule->fw_param);
         if (!sio_blob)
             goto err;
 
@@ -207,7 +229,11 @@ struct sio_data *sio_setup_fwdata(const char *adt_path)
                 goto err;
             }
 
-            memcpy8(sio_blob + (key_idx * rule->blobsize), (void *)(p + 4), rule->blobsize);
+            memcpy8(sio_blob + (key_idx * stride), (void *)(p + 4), rule->blobsize);
+            if (gate_word) {
+                u32 no_gate = 0xffffffff;
+                memcpy(sio_blob + key_idx * stride + rule->blobsize, &no_gate, sizeof(no_gate));
+            }
         }
     }
 
