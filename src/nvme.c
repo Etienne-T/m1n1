@@ -413,11 +413,15 @@ static bool nvme_exec_command(struct nvme_queue *q, struct nvme_command *cmd, u6
     while (!timeout_expired(timeout)) {
         nvme_poll_syslog();
 
-        /* we need a DMA read barrier here since the CQ will be updated using DMA */
+        /*
+         * The controller writes the entry by DMA while we poll it. Look at the
+         * phase alone first, and read the rest of the entry only after a
+         * barrier: copied together, a new phase can come with the old tag.
+         */
+        if ((*(volatile u16 *)&q->cqes[q->cq_head].status & 1) != q->cq_phase)
+            continue;
         dma_rmb();
         memcpy(&cqe, &q->cqes[q->cq_head], sizeof(cqe));
-        if ((cqe.status & 1) != q->cq_phase)
-            continue;
 
         if (cqe.tag == cq_tag) {
             found = true;
