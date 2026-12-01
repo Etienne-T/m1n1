@@ -14,6 +14,7 @@
 #include "../wdt.h"
 #include "../adt.h"
 #include "../utils.h"
+#include "a32_crumb.h"
 
 #define WDT_CUR_TIME  0x0
 #define WDT_BITE_TIME 0x4
@@ -80,6 +81,42 @@ void wdt_disable(void)
     printf("WDT disabled\n");
 }
 
+void wdt_proxy_waiting(void)
+{
+    a32_crumb_stage(CRUMB_PROXY_WAIT);
+}
+
+#define WDT_USB_DEBUG_SECS 120u
+
+static void wdt_usb_extend(void)
+{
+#ifdef A32_EARLY_WDT_SECS
+    u64 base = wdt_regs();
+
+    /* No printf here: runs from USB EP0 callbacks where fbcon output breaks timing */
+    if (wdt_early_armed && base)
+        wdt_arm(base, WDT_USB_DEBUG_SECS * WDT_TICKS_PER_SEC);
+#endif
+}
+
+void wdt_usb_enumerated(void)
+{
+    a32_crumb_stage(CRUMB_USB_ENUM);
+    wdt_usb_extend();
+}
+
+void wdt_usb_configured(void)
+{
+    a32_crumb_stage(CRUMB_USB_CONFIG);
+    wdt_usb_extend();
+}
+
+void wdt_usb_opened(void)
+{
+    a32_crumb_stage(CRUMB_USB_OPEN);
+    wdt_usb_extend();
+}
+
 void wdt_proxy_connected(void)
 {
     static bool seen = false;
@@ -87,6 +124,7 @@ void wdt_proxy_connected(void)
     if (seen)
         return;
     seen = true;
+    a32_crumb_stage(CRUMB_PROXY_HOST);
 #ifdef A32_EARLY_WDT_SECS
     if (wdt_early_armed) {
         write32(wdt_regs() + WDT_CTRL, 0);
@@ -101,6 +139,7 @@ void wdt_handover(void)
 {
     u64 base = wdt_regs();
 
+    a32_crumb_stage(CRUMB_HANDOVER);
     if (!base)
         return;
 #if defined(A32_WDT_LINUX_SECS) && A32_WDT_LINUX_SECS > 0
@@ -121,6 +160,7 @@ void wdt_reboot(void)
     if (!base)
         return;
 
+    a32_crumb_stage(CRUMB_REBOOT);
     /*
      * Re-arm with both WDT_CTRL_ENABLE and WDT_CTRL_RESET_EN (0xc) and a ~44 ms
      * bite (0x100000 ticks @ 24 MHz, matching 64-bit wdt.c). Writing only

@@ -254,6 +254,18 @@ void mmu_init(void)
         dma_arena = heapblock_alloc_aligned(SECTION_SIZE, SECTION_SIZE);
     mmu_add_mapping((u32)dma_arena, (u32)dma_arena, SECTION_SIZE, MAIR_IDX_NORMAL_NC, PERM_RW);
 
+#ifdef A32_CRUMB_PHYS
+    /*
+     * Map the section holding PRAM breadcrumbs non-cacheable so every update
+     * reaches DRAM immediately and survives a watchdog reset without relying
+     * on cache write-back. On N42 (0xbfffc400) this covers 0xbff00000..0xbfffffff,
+     * above the framebuffer and heap.
+     */
+    mmu_add_mapping(ALIGN_DOWN((u32)A32_CRUMB_PHYS, SECTION_SIZE),
+                    ALIGN_DOWN((u32)A32_CRUMB_PHYS, SECTION_SIZE), SECTION_SIZE,
+                    MAIR_IDX_NORMAL_NC, PERM_RW);
+#endif
+
     if (!cpu_has_vbar()) {
         /*
          * Apple A6 (Swift) lacks Security Extensions / VBAR; map a 64-byte
@@ -266,8 +278,8 @@ void mmu_init(void)
         memset(vec_l2, 0, L2_TABLE_SIZE);
         memset(vec_page, 0, VEC_PAGE_SIZE);
         exception_fill_vector_page(vec_page);
-        /* Privileged read/write, executable small page. */
-        vec_l2[0xf0] = (u32)vec_page | 0x1e;
+        /* L2 Small Page: AP=11 (RW), C=1, B=1 (Normal WBWA), XN=0 -> 0x3e */
+        vec_l2[0xf0] = (u32)vec_page | 0x3e;
         /* L1 Coarse Page Table at section 0xfff (0xfff00000..0xffffffff), domain 0 */
         pagetable[SECTIONS - 1] = (u32)vec_l2 | 0x1;
         sysop("dsb");

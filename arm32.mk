@@ -37,6 +37,14 @@ BASE_CFLAGS := -O2 -Wall -g -Wundef -Werror=strict-prototypes -fno-common -fno-P
 	-Wno-format -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast \
 	$(EXTRA_CFLAGS)
 
+# Unattended bring-up (linux-a9 docs/a6/n42-unattended-loop-20261128.md).
+# A32_CRUMB_PHYS: physical address of a 256-byte boot breadcrumb record that
+# survives a watchdog reset (N42: 0xbfffc400). Empty = off.
+A32_CRUMB_PHYS ?=
+A32_CRUMB_BUILD ?= 0x$(shell git rev-parse --short=8 HEAD 2>/dev/null || echo 0)
+ifneq ($(A32_CRUMB_PHYS),)
+BASE_CFLAGS += -DA32_CRUMB_PHYS=$(A32_CRUMB_PHYS) -DA32_CRUMB_BUILD=$(A32_CRUMB_BUILD)
+endif
 # A32_EARLY_WDT_SECS: arm the watchdog at entry (max 178); the proxy disarms
 # it when the host first talks to it. A32_WDT_LINUX_SECS: re-arm it for the
 # next stage instead of disarming (0 = disarm). A32_WDT_BASE: the watchdog
@@ -67,6 +75,7 @@ ARM32_OBJECTS := $(patsubst %,arm32/%, \
 	a32_time.o \
 	a32_kboot.o \
 	a32_wdt.o \
+	a32_crumb.o \
 	a32_usb.o)
 
 # Orchard's reader for Apple's flash translation layers, from its Linux

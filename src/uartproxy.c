@@ -135,6 +135,10 @@ int uartproxy_run(struct uartproxy_msg_start *start)
 
     UartRequest request;
     UartReply reply = {REQ_BOOT};
+#ifdef __arm__
+    if (!start)
+        wdt_proxy_waiting();
+#endif
     if (!start) {
         // Startup notification only goes out via UART and Dockchannel UART
         reply.checksum = checksum(&reply, REPLY_SIZE - 4);
@@ -201,6 +205,7 @@ int uartproxy_run(struct uartproxy_msg_start *start)
 
         uartproxy_iodev = iodev;
 #ifdef __arm__
+        /* The host is talking to us: an early watchdog has done its job */
         wdt_proxy_connected();
 #endif
 
