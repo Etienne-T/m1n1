@@ -24,8 +24,8 @@ jobs:
       # this property; without the mapping the touchscreen loses it silently.
       - name: The touch proximity calibration is forwarded
         run: |
-          grep -qF '{"prox-calibration", "apple,z2-prox-cal-blob"}' src/kboot.c || {
-            echo '::error file=src/kboot.c::kboot no longer forwards prox-calibration as apple,z2-prox-cal-blob'
+          grep -qF '{"prox-calibration", "apple,z2-prox-cal-blob"}' src/devicetree.c || {
+            echo '::error file=src/devicetree.c::dt_set_touchscreen no longer forwards prox-calibration as apple,z2-prox-cal-blob'
             exit 1
           }
 
