@@ -67,6 +67,12 @@ int isp_init(void)
     if (node < 0)
         return 0;
 
+    // A7 has no supported ISP initialization. Leave its power state alone.
+    if (chip_id == S5L8960X) {
+        printf("isp: Unsupported on A7, skipping power enable\n");
+        return -1;
+    }
+
     if (pmgr_adt_power_enable(isp_path) < 0)
         return -1;
 
