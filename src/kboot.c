@@ -2582,6 +2582,165 @@ static int dt_setup_sio(void)
     return 0;
 }
 
+/*
+ * The A12's GPU (gfx-asc, /arm-io/sgx): iBoot loads its firmware when the boot
+ * chain hands it the GFX image, as it does on iOS, and then lists the
+ * firmware's buffers in /arm-io/gfx-asc segment-ranges. Reserve those, pass
+ * the live performance tables and every 4-byte gpu-* power-policy word of
+ * /arm-io/sgx (iBoot fills the tables at boot; boards differ in which policy
+ * words they carry), and enable the coprocessor and its mailbox. Without
+ * segment-ranges nothing loaded the firmware and both stay disabled; a table
+ * that fails its checks leaves them disabled too, and the boot goes on.
+ */
+#define GFX_MAX_SEGMENTS 256
+#define GFX_MAX_STATES   16
+#define GFX_MAX_TABLES   8
+#define GFX_MAX_POLICY   64
+
+static bool gfx_segments_ok(const struct adt_segment_ranges *seg, unsigned int n)
+{
+    u64 dram = 0x800000000, dram_size = mem_size_actual;
+    int achosen = adt_path_offset(adt, "/chosen");
+    if (achosen >= 0) {
+        ADT_GETPROP(adt, achosen, "dram-base", &dram);
+        ADT_GETPROP(adt, achosen, "dram-size", &dram_size);
+    }
+    if (!dram_size || dram + dram_size < dram) {
+        printf("FDT: gfxasc: invalid DRAM extent\n");
+        return false;
+    }
+
+    for (unsigned int i = 0; i < n; i++) {
+        u64 start = seg[i].phys, size = ALIGN_UP((u64)seg[i].size, SZ_16K);
+        if (!seg[i].size || (start & (SZ_16K - 1)) || start < dram || start + size < start ||
+            start + size > dram + dram_size || seg[i].iova + size < seg[i].iova) {
+            printf("FDT: gfxasc: invalid firmware segment %u\n", i);
+            return false;
+        }
+        for (unsigned int j = 0; j < i; j++) {
+            u64 other_end = seg[j].phys + ALIGN_UP((u64)seg[j].size, SZ_16K);
+            if (start < other_end && seg[j].phys < start + size) {
+                printf("FDT: gfxasc: overlapping firmware segments %u/%u\n", i, j);
+                return false;
+            }
+        }
+        printf("FDT: gfxasc: segment %u: PA 0x%lx IOVA 0x%lx size 0x%lx flags 0x%x\n", i, start,
+               seg[i].iova, size, seg[i].unk);
+    }
+    return true;
+}
+
+static int dt_setup_gfx(void)
+{
+    if (fdt_path_offset(dt, "gfxasc") < 0)
+        return 0;
+
+    int asc = adt_path_offset(adt, "/arm-io/gfx-asc");
+    int sgx = adt_path_offset(adt, "/arm-io/sgx");
+    u32 len = 0;
+    const struct adt_segment_ranges *seg =
+        asc < 0 ? NULL : adt_getprop(adt, asc, "segment-ranges", &len);
+    if (!seg || !len || len % sizeof(*seg) || len / sizeof(*seg) > GFX_MAX_SEGMENTS) {
+        printf("FDT: gfxasc: no GFX segments, leaving it disabled\n");
+        return 0;
+    }
+    unsigned int n = len / sizeof(*seg);
+    if (sgx < 0 || !gfx_segments_ok(seg, n))
+        return 0;
+
+    /* The live tables, checked before anything is published */
+    u32 count = 0, tables = 0, states = 0, core_len = 0, sram_len = 0;
+    if (ADT_GETPROP(adt, sgx, "gpu-num-perf-states", &states) != 4 ||
+        ADT_GETPROP(adt, sgx, "perf-state-count", &count) != 4 ||
+        ADT_GETPROP(adt, sgx, "perf-state-table-count", &tables) != 4 || count < 2 ||
+        count > GFX_MAX_STATES || states + 1 != count || !tables || tables > GFX_MAX_TABLES) {
+        printf("FDT: gfxasc: invalid live performance counts, leaving it disabled\n");
+        return 0;
+    }
+    const u32 *core = adt_getprop(adt, sgx, "perf-states", &core_len);
+    const u32 *sram = adt_getprop(adt, sgx, "perf-states-sram", &sram_len);
+    u32 expected = count * tables * 8;
+    if (!core || !sram || core_len != expected || sram_len != expected) {
+        printf("FDT: gfxasc: missing live core/SRAM tables, leaving it disabled\n");
+        return 0;
+    }
+
+    /* Boot-only and not reentrant: keep the bounded scratch off the stack */
+    static fdt32_t core_be[GFX_MAX_STATES * GFX_MAX_TABLES * 2];
+    static fdt32_t sram_be[GFX_MAX_STATES * GFX_MAX_TABLES * 2];
+    for (u32 t = 0; t < tables; t++) {
+        for (u32 i = 0; i < count; i++) {
+            u32 k = 2 * (t * count + i), freq = core[k];
+            if (freq != sram[k] || freq != core[2 * i] || !core[k + 1] || !sram[k + 1] ||
+                (i == 0 ? freq != 0 : freq <= core[k - 2]) || freq % 1000000) {
+                printf("FDT: gfxasc: invalid live performance row, leaving it disabled\n");
+                return 0;
+            }
+            core_be[k] = cpu_to_fdt32(freq);
+            core_be[k + 1] = cpu_to_fdt32(core[k + 1]);
+            sram_be[k] = cpu_to_fdt32(freq);
+            sram_be[k + 1] = cpu_to_fdt32(sram[k + 1]);
+        }
+    }
+
+    /*
+     * Every 4-byte gpu-* word as the ADT has it (some are IEEE-754 bit
+     * patterns): absent stays absent, so the driver applies its own defaults
+     * only where a board's ADT has none.
+     */
+    static char policy_names[GFX_MAX_POLICY][48];
+    static fdt32_t policy_words[GFX_MAX_POLICY];
+    unsigned int policies = 0;
+    ADT_FOREACH_PROPERTY(adt, sgx, prop)
+    {
+        if (strncmp(prop->name, "gpu-", 4) || prop->size != sizeof(u32))
+            continue;
+        if (policies == GFX_MAX_POLICY) {
+            printf("FDT: gfxasc: too many policy words, leaving it disabled\n");
+            return 0;
+        }
+        u32 word;
+        memcpy(&word, prop->value, sizeof(word));
+        snprintf(policy_names[policies], sizeof(policy_names[policies]), "apple,g11-policy-%s",
+                 prop->name);
+        policy_words[policies++] = cpu_to_fdt32(word);
+    }
+
+    if (dt_reserve_asc_firmware("/arm-io/gfx-asc", NULL, "gfxasc", false, 0)) {
+        printf("FDT: gfxasc: could not reserve the firmware, leaving it disabled\n");
+        return 0;
+    }
+
+    /* Node offsets move with every FDT change: look the node up each time */
+#define GFX_PROP(name, value, bytes)                                                               \
+    do {                                                                                           \
+        int gpu = fdt_path_offset(dt, "gfxasc");                                                   \
+        if (gpu < 0 || fdt_setprop(dt, gpu, name, value, bytes))                                   \
+            bail("FDT: gfxasc: cannot set %s\n", name);                                            \
+    } while (0)
+    GFX_PROP("apple,segment-ranges", seg, len);
+    GFX_PROP("apple,g11-core-perf-states", core_be, expected);
+    GFX_PROP("apple,g11-sram-perf-states", sram_be, expected);
+    fdt32_t v = cpu_to_fdt32(count);
+    GFX_PROP("apple,g11-state-count", &v, sizeof(v));
+    v = cpu_to_fdt32(tables);
+    GFX_PROP("apple,g11-table-count", &v, sizeof(v));
+    for (unsigned int i = 0; i < policies; i++)
+        GFX_PROP(policy_names[i], &policy_words[i], sizeof(policy_words[i]));
+    GFX_PROP("status", "okay", sizeof("okay"));
+#undef GFX_PROP
+
+    int gpu = fdt_path_offset(dt, "gfxasc");
+    const fdt32_t *mbox = fdt_getprop(dt, gpu, "mboxes", NULL);
+    int mb = mbox ? fdt_node_offset_by_phandle(dt, fdt32_to_cpu(*mbox)) : -1;
+    if (mb < 0 || fdt_setprop_string(dt, mb, "status", "okay"))
+        bail("FDT: gfxasc: cannot enable its mailbox\n");
+
+    printf("FDT: gfxasc: %u firmware segments, %u states in %u tables, %u policy words\n", n, count,
+           tables, policies);
+    return 0;
+}
+
 struct isp_segment_ranges {
     u64 phys;
     u64 iova;
@@ -3311,6 +3470,8 @@ int kboot_prepare_dt(void *fdt)
     if (dt_disable_missing_devs("i2c", "i2c@", 8, 0))
         return -1;
     if (dt_setup_sio())
+        return -1;
+    if (dt_setup_gfx())
         return -1;
     if (dt_reserve_asc_firmware("/arm-io/isp", "/arm-io/isp0", "isp", false, isp_iova_base()))
         return -1;
