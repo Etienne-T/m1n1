@@ -2589,8 +2589,9 @@ static int dt_setup_sio(void)
  * the live performance tables and every 4-byte gpu-* power-policy word of
  * /arm-io/sgx (iBoot fills the tables at boot; boards differ in which policy
  * words they carry), and enable the coprocessor and its mailbox. Without
- * segment-ranges nothing loaded the firmware and both stay disabled; a table
- * that fails its checks leaves them disabled too, and the boot goes on.
+ * segment-ranges nothing loaded the firmware and both stay disabled, as they
+ * do when a segment fails its checks; the boot goes on. Performance tables
+ * that are absent or fail their checks are left out and the GPU still starts.
  */
 #define GFX_MAX_SEGMENTS 256
 #define GFX_MAX_STATES   16
@@ -2648,33 +2649,36 @@ static int dt_setup_gfx(void)
     if (sgx < 0 || !gfx_segments_ok(seg, n))
         return 0;
 
-    /* The live tables, checked before anything is published */
-    u32 count = 0, tables = 0, states = 0, core_len = 0, sram_len = 0;
-    if (ADT_GETPROP(adt, sgx, "gpu-num-perf-states", &states) != 4 ||
-        ADT_GETPROP(adt, sgx, "perf-state-count", &count) != 4 ||
-        ADT_GETPROP(adt, sgx, "perf-state-table-count", &tables) != 4 || count < 2 ||
-        count > GFX_MAX_STATES || states + 1 != count || !tables || tables > GFX_MAX_TABLES) {
-        printf("FDT: gfxasc: invalid live performance counts, leaving it disabled\n");
-        return 0;
-    }
-    const u32 *core = adt_getprop(adt, sgx, "perf-states", &core_len);
-    const u32 *sram = adt_getprop(adt, sgx, "perf-states-sram", &sram_len);
-    u32 expected = count * tables * 8;
-    if (!core || !sram || core_len != expected || sram_len != expected) {
-        printf("FDT: gfxasc: missing live core/SRAM tables, leaving it disabled\n");
-        return 0;
+    /*
+     * The live performance tables, for a driver that programs the GPU's
+     * power policy itself (the 21B91 backend). The GPU starts without them
+     * (the 20G81 backend needs only the segments): tables that are absent or
+     * fail a check are left out, never published half-checked.
+     */
+    u32 count = 0, tables = 0, states = 0, core_len = 0, sram_len = 0, expected = 0;
+    const u32 *core = NULL, *sram = NULL;
+    bool have_tables = ADT_GETPROP(adt, sgx, "gpu-num-perf-states", &states) == 4 &&
+                       ADT_GETPROP(adt, sgx, "perf-state-count", &count) == 4 &&
+                       ADT_GETPROP(adt, sgx, "perf-state-table-count", &tables) == 4 &&
+                       count >= 2 && count <= GFX_MAX_STATES && states + 1 == count && tables &&
+                       tables <= GFX_MAX_TABLES;
+    if (have_tables) {
+        core = adt_getprop(adt, sgx, "perf-states", &core_len);
+        sram = adt_getprop(adt, sgx, "perf-states-sram", &sram_len);
+        expected = count * tables * 8;
+        have_tables = core && sram && core_len == expected && sram_len == expected;
     }
 
     /* Boot-only and not reentrant: keep the bounded scratch off the stack */
     static fdt32_t core_be[GFX_MAX_STATES * GFX_MAX_TABLES * 2];
     static fdt32_t sram_be[GFX_MAX_STATES * GFX_MAX_TABLES * 2];
-    for (u32 t = 0; t < tables; t++) {
-        for (u32 i = 0; i < count; i++) {
+    for (u32 t = 0; have_tables && t < tables; t++) {
+        for (u32 i = 0; have_tables && i < count; i++) {
             u32 k = 2 * (t * count + i), freq = core[k];
             if (freq != sram[k] || freq != core[2 * i] || !core[k + 1] || !sram[k + 1] ||
                 (i == 0 ? freq != 0 : freq <= core[k - 2]) || freq % 1000000) {
-                printf("FDT: gfxasc: invalid live performance row, leaving it disabled\n");
-                return 0;
+                have_tables = false;
+                break;
             }
             core_be[k] = cpu_to_fdt32(freq);
             core_be[k + 1] = cpu_to_fdt32(core[k + 1]);
@@ -2682,6 +2686,8 @@ static int dt_setup_gfx(void)
             sram_be[k + 1] = cpu_to_fdt32(sram[k + 1]);
         }
     }
+    if (!have_tables)
+        printf("FDT: gfxasc: no valid live performance tables, passing the segments only\n");
 
     /*
      * Every 4-byte gpu-* word as the ADT has it (some are IEEE-754 bit
@@ -2719,12 +2725,14 @@ static int dt_setup_gfx(void)
             bail("FDT: gfxasc: cannot set %s\n", name);                                            \
     } while (0)
     GFX_PROP("apple,segment-ranges", seg, len);
-    GFX_PROP("apple,g11-core-perf-states", core_be, expected);
-    GFX_PROP("apple,g11-sram-perf-states", sram_be, expected);
-    fdt32_t v = cpu_to_fdt32(count);
-    GFX_PROP("apple,g11-state-count", &v, sizeof(v));
-    v = cpu_to_fdt32(tables);
-    GFX_PROP("apple,g11-table-count", &v, sizeof(v));
+    if (have_tables) {
+        GFX_PROP("apple,g11-core-perf-states", core_be, expected);
+        GFX_PROP("apple,g11-sram-perf-states", sram_be, expected);
+        fdt32_t v = cpu_to_fdt32(count);
+        GFX_PROP("apple,g11-state-count", &v, sizeof(v));
+        v = cpu_to_fdt32(tables);
+        GFX_PROP("apple,g11-table-count", &v, sizeof(v));
+    }
     for (unsigned int i = 0; i < policies; i++)
         GFX_PROP(policy_names[i], &policy_words[i], sizeof(policy_words[i]));
     GFX_PROP("status", "okay", sizeof("okay"));
@@ -2736,8 +2744,8 @@ static int dt_setup_gfx(void)
     if (mb < 0 || fdt_setprop_string(dt, mb, "status", "okay"))
         bail("FDT: gfxasc: cannot enable its mailbox\n");
 
-    printf("FDT: gfxasc: %u firmware segments, %u states in %u tables, %u policy words\n", n, count,
-           tables, policies);
+    printf("FDT: gfxasc: %u firmware segments, %u states in %u tables, %u policy words\n", n,
+           have_tables ? count : 0, have_tables ? tables : 0, policies);
     return 0;
 }
 
