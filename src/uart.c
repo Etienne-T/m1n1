@@ -3,6 +3,7 @@
 #include <stdarg.h>
 
 #include "adt.h"
+#include "exception.h"
 #include "iodev.h"
 #include "memory.h"
 #include "types.h"
@@ -38,9 +39,37 @@ int uart_init(void)
         return -1;
     }
 
+#ifdef __arm__
+    /*
+     * On 32-bit production iBoot, the debug UART is clock-gated off unless
+     * /chosen/debug-enabled is non-zero. On S5L8950X (A6), reading MMIO of a
+     * clock-gated peripheral stalls the AXI bus permanently without raising a
+     * Data Abort, so never touch uart_base when debug-enabled is 0.
+     */
+    int chosen = adt_path_offset(adt, "/chosen");
+    u32 debug_enabled = 0;
+    if (chosen < 0 || ADT_GETPROP(adt, chosen, "debug-enabled", &debug_enabled) < 0 ||
+        !debug_enabled) {
+        uart_base = 0;
+        return -1;
+    }
+
+    exc_count = 0;
+    exc_guard = GUARD_MARK | GUARD_SILENT;
+    ucon_from_iboot = read32(uart_base + UCON);
+    u32 utrstat = read32(uart_base + UTRSTAT);
+    exc_guard = GUARD_OFF;
+
+    if (exc_count || !(ucon_from_iboot & 0x0c) || !(utrstat & UTRSTAT_TXBE)) {
+        uart_base = 0;
+        return -1;
+    }
+#else
+    ucon_from_iboot = read32(uart_base + UCON);
+#endif
+
     /* A production iPhone's iBoot leaves the receiver off: turn it on (polled),
        or the proxy never hears the host. */
-    ucon_from_iboot = read32(uart_base + UCON);
     if (FIELD_GET(UCON_RXMODE, ucon_from_iboot) == UCON_MODE_OFF)
         write32(uart_base + UCON,
                 (ucon_from_iboot & ~UCON_RXMODE) | FIELD_PREP(UCON_RXMODE, UCON_MODE_IRQ));

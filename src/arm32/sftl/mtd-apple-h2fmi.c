@@ -42,6 +42,7 @@
 #include <linux/mtd/apple-ppn.h>
 
 #include "../../adt.h"
+#include "../a32_pmgr.h"
 #include "apple-sftl.h"
 #include "mtd-apple-h2fmi.h"
 
@@ -122,6 +123,7 @@ struct h2fmi_bus {
 struct h2fmi {
 	struct device *dev;
 	struct h2fmi_bus bus[H2FMI_BUSES];
+	bool inherited_ddr_only;	/* S5L8950X inherits both packages in DDR mode */
 	bool reset_needed;	/* a transaction failed; reset before the next */
 	unsigned int resets;
 };
@@ -659,7 +661,7 @@ static int h2fmi_recover(struct h2fmi *fmi)
 	if (fmi->bus[0].failed || fmi->bus[1].failed) {
 		ret = -EIO;
 	} else if (fmi->reset_needed) {
-		ret = fmi->resets++ < H2FMI_MAX_RESETS ?
+		ret = !fmi->inherited_ddr_only && fmi->resets++ < H2FMI_MAX_RESETS ?
 		      h2fmi_sdr_bringup(fmi, &fmi->bus[0].geometry) : -EIO;
 		for (i = 0; ret && i < H2FMI_BUSES; i++)
 			fmi->bus[i].failed = true;
@@ -845,12 +847,20 @@ static int h2fmi_ppn_read(void *priv, unsigned int bus, unsigned int cau,
 	ret = h2fmi_read_transaction(fmi, b, 0x0a, 0x37, row, 4,
 				     b->page, H2FMI_PAGE_RAW, status);
 	if (!ret && h2fmi_page_status(*status) >= 0) {
+		/* Normalise only the bounded read disturb the Linux reader accepts. */
+		if (fmi->inherited_ddr_only && *status == PPN_ST_ERASED &&
+		    h2fmi_raw_page_erased_bounded(*status, b->page,
+						H2FMI_CLEAN_MAX_NON_FF_BYTES,
+						H2FMI_CLEAN_MAX_ZERO_BITS))
+			memset(b->page, 0xff, H2FMI_PAGE_RAW);
 		if (*status == PPN_ST_ERASED && memchr_inv(b->page, 0xff, H2FMI_PAGE_RAW))
 			ret = -EIO;
 		else
 			h2fmi_split_page(b->page, data, oob);
 	} else if (!ret && *status != PPN_ST_RETIRED) {
-		ret = -EIO;
+		/* Distinguish an uncorrectable row from a broken transaction. */
+		ret = fmi->inherited_ddr_only && (*status == 0x43 || *status == 0xc1) ?
+			-EBADMSG : -EIO;
 	}
 	mutex_unlock(&b->lock);
 	return ret;
@@ -862,7 +872,7 @@ static int h2fmi_ppn_read(void *priv, unsigned int bus, unsigned int cau,
 /*
  * m1n1's main storage on these chips: the logical disk Apple's translation
  * layers keep on the two PPN packages, in the 4 KiB blocks the rest of m1n1
- * reads. iBoot leaves the controller clocked; nothing here switches clocks.
+ * reads. The A6 needs its FMI gates before any controller register access.
  */
 
 static struct h2fmi flash;
@@ -878,10 +888,25 @@ static int flash_controller_init(void)
 {
 	int path[8];
 	int i, ret;
+	int node = adt_path_offset_trace(adt, "/arm-io/flash-controller0", path);
 
-	if (adt_path_offset_trace(adt, "/arm-io/flash-controller0", path) < 0) {
+	if (node < 0) {
 		printf("Storage: no /arm-io/flash-controller0\n");
 		return -ENODATA;
+	}
+
+	flash.inherited_ddr_only = adt_is_compatible(adt, node, "fmi,s5l8950x");
+	if (flash.inherited_ddr_only) {
+		/* FMI0, FMI0 BCH, FMI1, FMI1 BCH and the shared FMI DLL. */
+		static const u16 fmi_gates[] = {0x10c8, 0x10cc, 0x10d0, 0x10d4, 0x10d8};
+		int pmgr_path[8];
+		u64 pmgr;
+		if (adt_path_offset_trace(adt, "/arm-io/pmgr", pmgr_path) < 0 ||
+		    adt_get_reg(adt, pmgr_path, "reg", 0, &pmgr, NULL))
+			return -ENODATA;
+		for (size_t gate = 0; gate < ARRAY_SIZE(fmi_gates); gate++)
+			if (a32_pmgr_gate_on(pmgr + fmi_gates[gate]))
+				return -ETIMEDOUT;
 	}
 
 	/* Six regions, in the ADT's order: FMI, FMC, ECC for bus 0, then bus 1. */
@@ -914,6 +939,10 @@ static int flash_controller_init(void)
 	/* Without iBoot's DDR state, bring both packages up in SDR first. */
 	if (readl(flash.bus[0].fmc + FMC_ON) != FMC_ON_DDR ||
 	    readl(flash.bus[1].fmc + FMC_ON) != FMC_ON_DDR) {
+		if (flash.inherited_ddr_only) {
+			printf("Storage: A6 packages were not handed over in DDR mode\n");
+			return -EIO;
+		}
 		ret = h2fmi_sdr_bringup(&flash, NULL);
 		if (ret) {
 			printf("Storage: PPN SDR bring-up failed (%d)\n", ret);

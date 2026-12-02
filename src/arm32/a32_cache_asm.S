@@ -41,6 +41,7 @@
     bge     3b
     subs    r7, r7, #1
     bge     2b
+    dsb
 4:  add     r10, r10, #2
     cmp     r3, r10
     bgt     1b
@@ -59,6 +60,23 @@ dcache_invalidate_all:
     pop     {r4-r11, pc}
 
 /*
+ * void dcache_clean_inv_all_nostack(void): write back and empty every data
+ * cache level without touching memory (no stack), for _start before its
+ * first store. The 32-bit iBEC's quiesce cleans L1 only (n42 12H321
+ * 0xbff21ec0 -> 0xbff21ad8, level 0 set/way); on the A6 the integrated L2
+ * can still hold the only copy of what iBEC wrote (this image, boot_args,
+ * the device tree). XNU's own start on the N42 does the same before its
+ * caches go on (kernelcache 12H321 0x800b32fc-0x800b3338: DCCISW L1, then
+ * L2). On the A5's Cortex-A9 CLIDR names L1 only, which iBEC left clean.
+ * Clobbers r0-r5, r7, r9-r11; keeps r6, r8, r12 and lr.
+ */
+.globl dcache_clean_inv_all_nostack
+.type dcache_clean_inv_all_nostack, %function
+dcache_clean_inv_all_nostack:
+    dcache_all c14
+    bx      lr
+
+/*
  * void mmu_off(void): data cache off, written back and emptied, then MMU and
  * instruction cache off. Between turning the cache off and finishing the
  * write-back nothing may read memory, the stack included.
@@ -75,6 +93,7 @@ mmu_off:
     mrc     p15, 0, r0, c1, c0, 0
     bic     r0, r0, #(1 << 0)           @ M
     bic     r0, r0, #(1 << 12)          @ I
+    bic     r0, r0, #(1 << 13)          @ V (clear high vectors before handover)
     mcr     p15, 0, r0, c1, c0, 0
     isb
     mov     r0, #0

@@ -73,6 +73,19 @@ static inline int h2fmi_parse_geometry(const u8 *params, size_t len,
 		*geometry = g;
 		return 0;
 	}
+	/*
+	 * iPhone 5 (N42) SanDisk 1Xnm64GeX2, PPN 1.5.5: the P105 16 GB
+	 * address layout with 1056 instead of 1064 blocks per CAU (live
+	 * 12H321 ADT flash-controller0/disk: caus 2, cau-bits 4,
+	 * blocks-per-cau 1056, block-bits 11, page-address-bits 8, 256 MLC
+	 * and 128 SLC pages, page-size 16448).
+	 */
+	if (g.caus == 2 && g.cau_bits == 4 && g.blocks == 1056 &&
+	    g.block_bits == 11 && g.pages == 256 && g.slc_pages == 128 &&
+	    g.page_bits == 8) {
+		*geometry = g;
+		return 0;
+	}
 	return -EOPNOTSUPP;
 }
 
@@ -158,6 +171,31 @@ static inline int h2fmi_page_status(u8 status)
 static inline bool h2fmi_raw_page_erased(u8 status, const u8 *raw)
 {
 	return status == PPN_ST_ERASED && !memchr_inv(raw, 0xff, H2FMI_PAGE_RAW);
+}
+
+#define H2FMI_CLEAN_MAX_NON_FF_BYTES	8U
+#define H2FMI_CLEAN_MAX_ZERO_BITS	16U
+
+static inline bool h2fmi_raw_page_erased_bounded(u8 status, const u8 *raw,
+						 unsigned int max_non_ff,
+						 unsigned int max_zero_bits)
+{
+	unsigned int i, non_ff = 0, zero_bits = 0;
+
+	if (status != PPN_ST_ERASED)
+		return false;
+	if (!max_non_ff)
+		return !memchr_inv(raw, 0xff, H2FMI_PAGE_RAW);
+	for (i = 0; i < H2FMI_PAGE_RAW; i++) {
+		if (raw[i] == 0xff)
+			continue;
+		if (++non_ff > max_non_ff)
+			return false;
+		zero_bits += hweight8((u8)~raw[i]);
+		if (zero_bits > max_zero_bits)
+			return false;
+	}
+	return true;
 }
 
 /*

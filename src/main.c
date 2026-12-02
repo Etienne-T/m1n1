@@ -29,6 +29,13 @@
 #include "usb.h"
 #include "utils.h"
 #include "wdt.h"
+#ifdef __arm__
+#include "arm32/a32_crumb.h"
+#else
+#define a32_crumb_stage(x)                                                                         \
+    do {                                                                                           \
+    } while (0)
+#endif
 #include "xnuboot.h"
 
 struct vector_args next_stage;
@@ -51,7 +58,7 @@ void get_device_info(void)
     if (target)
         printf("  Target: %s\n", target);
 
-    is_mac = !!strstr(model, "Mac");
+    is_mac = model && !!strstr(model, "Mac");
 
     int chosen = adt_path_offset(adt, "/chosen");
     if (chosen > 0) {
@@ -117,6 +124,7 @@ void run_actions(void)
 #endif
 #endif
 
+    a32_crumb_stage(CRUMB_PAYLOAD);
     printf("Checking for payloads...\n");
 
     if (payload_run() == 0) {
@@ -129,8 +137,26 @@ void run_actions(void)
 
 #ifndef BRINGUP
     if (!usb_up) {
+#if defined(__arm__) && defined(M1N1_DIAG_FB)
+        printf("diag: entering usb_init()...\n");
+        if (fb.ptr && fb.height >= 80) {
+            fb_fill(0, fb.height - 80, fb.width, 80, int2rgb(0x0000ffff)); /* CYAN */
+            fb_update();
+        }
+#endif
+        a32_crumb_stage(CRUMB_USB_INIT);
         usb_init();
         usb_iodev_init();
+        a32_crumb_stage(CRUMB_USB_DONE);
+#if defined(__arm__) && defined(M1N1_DIAG_FB)
+        bool usb_ok = iodev_get_usage(IODEV_USB0) != 0;
+        printf("diag: usb_init() done, USB0=%s\n", usb_ok ? "READY" : "FAILED");
+        if (fb.ptr && fb.height >= 80) {
+            fb_fill(0, fb.height - 80, fb.width, 80,
+                    int2rgb(usb_ok ? 0x0000ff00 : 0x00ff00ff)); /* GREEN / MAGENTA */
+            fb_update();
+        }
+#endif
     }
 #endif
 
@@ -142,6 +168,9 @@ void run_actions(void)
 #ifdef __arm__
 void next_stage_enter(void *entry, u32 r0, u32 r1, u32 r2);
 void l2cache_shutdown(void);
+#ifdef M1N1_DIAG_FB
+void a32_diag_stripe(u32 idx, u32 rgb, const char *label);
+#endif
 
 /* The 32-bit chips: iBoot's picture stays up, and one core does all the work */
 void m1n1_main(void)
@@ -150,20 +179,45 @@ void m1n1_main(void)
     printf("Copyright The Asahi Linux Contributors\n");
     printf("Licensed under the MIT license\n\n");
 
+    a32_crumb_stage(CRUMB_MAIN);
     firmware_init();
 
     heapblock_init();
+    a32_crumb_stage(CRUMB_HEAP);
+
+#ifdef M1N1_DIAG_FB
+    a32_diag_stripe(7, 0x0000ffff, "7:FW+HEAP OK"); /* 7: CYAN */
+#endif
 
     mmu_init();
+    a32_crumb_stage(CRUMB_MMU);
+
+#ifdef M1N1_DIAG_FB
+    a32_diag_stripe(8, 0x000080ff, "8:MMU_INIT OK"); /* 8: SKY BLUE */
+#endif
+
     wdt_disable();
+    a32_crumb_stage(CRUMB_WDT);
+
+#ifdef M1N1_DIAG_FB
+    a32_diag_stripe(9, 0x000000ff, "9:WDT_DISABLE OK"); /* 9: BLUE */
+#endif
 
 #ifdef USE_FB
     fb_init(true);
     fb_display_logo();
+    a32_crumb_stage(CRUMB_FB);
 #ifdef FB_SILENT_MODE
     fb_set_active(!cur_boot_args.video.display);
 #else
     fb_set_active(true);
+#endif
+#ifdef M1N1_DIAG_FB
+    /* Stage 4 (BLUE bar + console text): fb_init and fb_set_active complete */
+    if (fb.ptr && fb.height >= 80) {
+        fb_fill(0, fb.height - 80, fb.width, 80, int2rgb(0x000060ff));
+        fb_update();
+    }
 #endif
 #endif
 
@@ -176,6 +230,7 @@ void m1n1_main(void)
     }
 
     printf("Preparing to run next stage at %p...\n", next_stage.entry);
+    a32_crumb_stage(CRUMB_NEXT_STAGE);
 
     main_storage_shutdown();
     exception_shutdown();

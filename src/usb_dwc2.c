@@ -27,6 +27,12 @@
 #include "usb_dwc2_regs.h"
 #include "usb_types.h"
 #include "utils.h"
+#include "vsprintf.h"
+#include "wdt.h"
+
+#if defined(__arm__) && defined(M1N1_DIAG_FB)
+void a32_diag_usb(u32 rgb, const char *l1, const char *l2);
+#endif
 
 #define MAX_ENDPOINTS   8
 #define CDC_BUFFER_SIZE SZ_1M
@@ -44,7 +50,25 @@
 #define STRING_DESCRIPTOR_PRODUCT      2
 #define STRING_DESCRIPTOR_SERIAL       3
 
-#define CDC_DEVICE_CLASS 0x02
+/*
+ * The 32-bit build describes the first pipe as a complete CDC ACM function
+ * (IAD, header, call management and ACM descriptors) and accepts
+ * SET_LINE_CODING; that is what the iPhone 5 proxy was tested with. The
+ * 64-bit build keeps the descriptors its boards were tested with.
+ */
+#ifdef __arm__
+#define DWC2_CDC_ACM_FUNCTION 1
+#define CDC_DEVICE_CLASS      0xef
+#define CDC_DEVICE_SUBCLASS   0x02
+#define CDC_DEVICE_PROTOCOL   0x01
+#define CDC_BULK_INTERVAL     0
+#else
+#define DWC2_CDC_ACM_FUNCTION 0
+#define CDC_DEVICE_CLASS      0x02
+#define CDC_DEVICE_SUBCLASS   0 // unused
+#define CDC_DEVICE_PROTOCOL   0 // unused
+#define CDC_BULK_INTERVAL     10
+#endif
 
 #define CDC_USB_VID 0x1209
 #define CDC_USB_PID 0x316d
@@ -171,8 +195,13 @@ typedef struct dwc2_dev {
 u32 next_tx_fifo_addr = 0;
 static const struct usb_string_descriptor str_manufacturer =
     make_usb_string_descriptor("Asahi Linux");
+#if DWC2_CDC_ACM_FUNCTION
+static const struct usb_string_descriptor str_product =
+    make_usb_string_descriptor("m1n1 uartproxy");
+#else
 static const struct usb_string_descriptor str_product =
     make_usb_string_descriptor("m1n1 uartproxy " BUILD_TAG);
+#endif
 static const struct usb_string_descriptor str_serial_dummy = make_usb_string_descriptor("P-0");
 static const struct usb_string_descriptor *str_serial;
 
@@ -184,7 +213,15 @@ static const struct usb_string_descriptor_languages str_langs = {
 
 struct cdc_dev_desc {
     const struct usb_configuration_descriptor configuration;
+#if DWC2_CDC_ACM_FUNCTION
+    const struct usb_interface_association_descriptor iad_cdc;
+#endif
     const struct usb_interface_descriptor interface_management;
+#if DWC2_CDC_ACM_FUNCTION
+    const struct cdc_header_functional_descriptor cdc_header_func;
+    const struct cdc_call_mgmt_functional_descriptor cdc_call_mgmt_func;
+    const struct cdc_acm_functional_descriptor cdc_acm_func;
+#endif
     const struct cdc_union_functional_descriptor cdc_union_func;
     const struct usb_endpoint_descriptor endpoint_notification;
     const struct usb_interface_descriptor interface_data;
@@ -203,8 +240,8 @@ static const struct usb_device_descriptor usb_cdc_device_descriptor = {
     .bDescriptorType = USB_DEVICE_DESCRIPTOR,
     .bcdUSB = 0x0200,
     .bDeviceClass = CDC_DEVICE_CLASS,
-    .bDeviceSubClass = 0, // unused
-    .bDeviceProtocol = 0, // unused
+    .bDeviceSubClass = CDC_DEVICE_SUBCLASS,
+    .bDeviceProtocol = CDC_DEVICE_PROTOCOL,
     .bMaxPacketSize0 = 64,
     .idVendor = CDC_USB_VID,
     .idProduct = CDC_USB_PID,
@@ -228,6 +265,19 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bMaxPower = 250,
 
         },
+#if DWC2_CDC_ACM_FUNCTION
+    .iad_cdc =
+        {
+            .bLength = sizeof(cdc_configuration_descriptor.iad_cdc),
+            .bDescriptorType = USB_INTERFACE_ASSOCIATION_DESCRIPTOR,
+            .bFirstInterface = 0,
+            .bInterfaceCount = 2,
+            .bFunctionClass = CDC_INTERFACE_CLASS,
+            .bFunctionSubClass = CDC_INTERFACE_SUBCLASS_ACM,
+            .bFunctionProtocol = CDC_INTERFACE_PROTOCOL_NONE,
+            .iFunction = 0,
+        },
+#endif
     .interface_management =
         {
             .bLength = sizeof(cdc_configuration_descriptor.interface_management),
@@ -241,6 +291,30 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .iInterface = 0,
 
         },
+#if DWC2_CDC_ACM_FUNCTION
+    .cdc_header_func =
+        {
+            .bFunctionLength = sizeof(cdc_configuration_descriptor.cdc_header_func),
+            .bDescriptorType = USB_CDC_INTERFACE_FUNCTIONAL_DESCRIPTOR,
+            .bDescriptorSubtype = USB_CDC_HEADER_SUBTYPE,
+            .bcdCDC = 0x0110,
+        },
+    .cdc_call_mgmt_func =
+        {
+            .bFunctionLength = sizeof(cdc_configuration_descriptor.cdc_call_mgmt_func),
+            .bDescriptorType = USB_CDC_INTERFACE_FUNCTIONAL_DESCRIPTOR,
+            .bDescriptorSubtype = USB_CDC_CALL_MGMT_SUBTYPE,
+            .bmCapabilities = 0x00,
+            .bDataInterface = 1,
+        },
+    .cdc_acm_func =
+        {
+            .bFunctionLength = sizeof(cdc_configuration_descriptor.cdc_acm_func),
+            .bDescriptorType = USB_CDC_INTERFACE_FUNCTIONAL_DESCRIPTOR,
+            .bDescriptorSubtype = USB_CDC_ACM_SUBTYPE,
+            .bmCapabilities = 0x02,
+        },
+#endif
     .cdc_union_func =
         {
             .bFunctionLength = sizeof(cdc_configuration_descriptor.cdc_union_func),
@@ -283,7 +357,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bEndpointAddress = USB_ENDPOINT_ADDR_OUT(phyEndpoints[USB_LEP_CDC_BULK_OUT]),
             .bmAttributes = USB_ENDPOINT_ATTR_TYPE_BULK,
             .wMaxPacketSize = 512,
-            .bInterval = 10,
+            .bInterval = CDC_BULK_INTERVAL,
         },
     .endpoint_data_out =
         {
@@ -292,7 +366,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bEndpointAddress = USB_ENDPOINT_ADDR_IN(phyEndpoints[USB_LEP_CDC_BULK_IN] & 0xf),
             .bmAttributes = USB_ENDPOINT_ATTR_TYPE_BULK,
             .wMaxPacketSize = 512,
-            .bInterval = 10,
+            .bInterval = CDC_BULK_INTERVAL,
         },
 
     /*
@@ -356,7 +430,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bEndpointAddress = USB_ENDPOINT_ADDR_OUT(phyEndpoints[USB_LEP_CDC_BULK_OUT_2]),
             .bmAttributes = USB_ENDPOINT_ATTR_TYPE_BULK,
             .wMaxPacketSize = 512,
-            .bInterval = 10,
+            .bInterval = CDC_BULK_INTERVAL,
         },
     .sec_endpoint_data_out =
         {
@@ -365,7 +439,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bEndpointAddress = USB_ENDPOINT_ADDR_IN(phyEndpoints[USB_LEP_CDC_BULK_IN_2] & 0xf),
             .bmAttributes = USB_ENDPOINT_ATTR_TYPE_BULK,
             .wMaxPacketSize = 512,
-            .bInterval = 10,
+            .bInterval = CDC_BULK_INTERVAL,
         },
 };
 
@@ -374,8 +448,8 @@ static const struct usb_device_qualifier_descriptor usb_cdc_device_qualifier_des
     .bDescriptorType = USB_DEVICE_QUALIFIER_DESCRIPTOR,
     .bcdUSB = 0x0200,
     .bDeviceClass = CDC_DEVICE_CLASS,
-    .bDeviceSubClass = 0, // unused
-    .bDeviceProtocol = 0, // unused
+    .bDeviceSubClass = CDC_DEVICE_SUBCLASS,
+    .bDeviceProtocol = CDC_DEVICE_PROTOCOL,
     .bMaxPacketSize0 = 64,
     .bNumConfigurations = 0,
 };
@@ -552,6 +626,45 @@ static u8 ep_to_num(u8 epno)
     return 0xff;
 }
 
+#if defined(__arm__) && defined(M1N1_DIAG_FB)
+static u32 diag_usb_stalls = 0;
+static u32 diag_usb_addr = 0;
+static u32 diag_usb_cfg = 0;
+static u32 diag_usb_dtr = 0;
+static u32 diag_usb_last_stall = 0;
+static u32 diag_usb_rgb = 0x004080ff;
+static const char *diag_usb_state = "INIT";
+static bool diag_usb_dirty = false;
+
+static void usb_dwc2_diag_mark(u32 rgb, const char *state)
+{
+    diag_usb_rgb = rgb;
+    diag_usb_state = state;
+    diag_usb_dirty = true;
+}
+
+static void usb_dwc2_diag_flush(dwc2_dev_t *dev)
+{
+    if (!diag_usb_dirty)
+        return;
+    /* Only paint from the main poll loop when EP0 is idle / waiting for SETUP */
+    if (dev->ep0_state != USB_DWC2_EP0_STATE_IDLE &&
+        dev->ep0_state != USB_DWC2_EP0_STATE_SETUP_HANDLE)
+        return;
+
+    diag_usb_dirty = false;
+    char l1[64], l2[64];
+    u32 hw1 = read32(dev->regs + DWC2_GHWCFG1);
+    u32 dsts = read32(dev->regs + DWC2_DSTS);
+
+    snprintf(l1, sizeof(l1), "USB:%s %s a=%u c=%u d=%u", diag_usb_state, BUILD_TAG, diag_usb_addr,
+             diag_usb_cfg, diag_usb_dtr);
+    snprintf(l2, sizeof(l2), "hw1=%08x st=%u/%08x d=%x", hw1, diag_usb_stalls, diag_usb_last_stall,
+             dsts & 0x7);
+    a32_diag_usb(diag_usb_rgb, l1, l2);
+}
+#endif
+
 static void usb_dwc2_ep_set_stall(dwc2_dev_t *dev, u8 ep, u8 stall)
 {
     u8 pep = phyEndpoints[ep];
@@ -671,6 +784,13 @@ static void usb_dwc2_ep0_handle_standard_device(dwc2_dev_t *dev,
             // setup->set_address.address, setup->raw.wValue & 0x7f);
             usb_set_address(dev, setup->set_address.address);
             dev->ep0_state = USB_DWC2_EP0_STATE_DATA_SEND_STATUS;
+#ifdef __arm__
+            wdt_usb_enumerated();
+#ifdef M1N1_DIAG_FB
+            diag_usb_addr = setup->set_address.address & 0x7f;
+            usb_dwc2_diag_mark(0x00ff8000, "ENUM");
+#endif
+#endif
             // debug_printf("S");
             break;
 
@@ -684,6 +804,10 @@ static void usb_dwc2_ep0_handle_standard_device(dwc2_dev_t *dev,
                     dev->ep0_state = USB_DWC2_EP0_STATE_DATA_SEND_STATUS;
                     for (int i = 0; i < CDC_ACM_PIPE_MAX; i++)
                         dev->pipe[i].ready = false;
+#if defined(__arm__) && defined(M1N1_DIAG_FB)
+                    diag_usb_cfg = 0;
+                    usb_dwc2_diag_mark(0x00ffff00, "CFG=0");
+#endif
                     break;
                 case 1:
                     for (int i = 0; i < CDC_ACM_PIPE_MAX; i++) {
@@ -697,6 +821,13 @@ static void usb_dwc2_ep0_handle_standard_device(dwc2_dev_t *dev,
                         usb_dwc2_ep_activate(dev, dev->pipe[i].ep_out, DWC2_EP_TYPE_BULK, 512);
                     }
                     dev->ep0_state = USB_DWC2_EP0_STATE_DATA_SEND_STATUS;
+#ifdef __arm__
+                    wdt_usb_configured();
+#ifdef M1N1_DIAG_FB
+                    diag_usb_cfg = 1;
+                    usb_dwc2_diag_mark(0x0000ffff, "CFG=1");
+#endif
+#endif
                     break;
                 default:
                     usb_dwc2_ep_set_stall(dev, 0, 1);
@@ -772,9 +903,14 @@ static int usb_dwc2_ep0_start_data_recv_phase(dwc2_dev_t *dev)
 {
     // usb_debug_printf("ep0_start_data_send_phase: device was requested to recv %d on ep 0\n",
     // dev->ep0_read_buffer_len);
+#if DWC2_CDC_ACM_FUNCTION
+    memset(dev->endpoints[USB_LEP_CTRL_OUT].xfer_buffer, 0, 64);
+    usb_dwc2_ep_hw_recv(dev, USB_LEP_CTRL_OUT, 64, 1);
+#else
     memset(dev->endpoints[USB_LEP_CTRL_OUT].xfer_buffer, 0xbb, dev->ep0_read_buffer_len);
     usb_dwc2_ep_hw_recv(dev, USB_LEP_CTRL_OUT, dev->ep0_read_buffer_len,
                         1); // should check if ep0_read_buffer_len is too large
+#endif
     return 0;
 }
 
@@ -863,15 +999,32 @@ static void usb_dwc2_ep0_handle_class(dwc2_dev_t *dev, const union usb_setup_pac
                     usb_dwc2_cdc_start_bulk_out_xfer(dev, USB_LEP_CDC_BULK_OUT_2);
                 else if (pipe == 0)
                     usb_dwc2_cdc_start_bulk_out_xfer(dev, USB_LEP_CDC_BULK_OUT);
+#ifdef __arm__
+                wdt_usb_opened();
+#ifdef M1N1_DIAG_FB
+                diag_usb_dtr |= (1u << pipe);
+                usb_dwc2_diag_mark(0x0000ff00, "DTR=1");
+#endif
+#endif
             } else {
                 dev->pipe[pipe].ready = false;
                 usb_debug_printf("ACM device closed\n");
+#if defined(__arm__) && defined(M1N1_DIAG_FB)
+                diag_usb_dtr &= ~(1u << pipe);
+                usb_dwc2_diag_mark(0x0000ffff, "DTR=0");
+#endif
             }
             usb_dwc2_start_status_phase(dev, USB_LEP_CTRL_IN);
             dev->ep0_state = USB_DWC2_EP0_STATE_DATA_SEND_STATUS_DONE;
             break;
 
         case USB_REQUEST_CDC_SET_LINE_CODING:
+#if DWC2_CDC_ACM_FUNCTION
+            dev->ep0_read_buffer = dev->pipe[pipe].cdc_line_coding;
+            dev->ep0_read_buffer_len =
+                min(setup->raw.wLength, sizeof(dev->pipe[pipe].cdc_line_coding));
+            dev->ep0_state = USB_DWC2_EP0_STATE_DATA_RECV;
+#else
             usb_dwc2_ep_set_stall(dev, 0, 1);
             dev->ep0_state = USB_DWC2_EP0_STATE_IDLE;
             // disable USB_REQUEST_CDC_SET_LINE_CODING for now, since it's useless for now
@@ -880,6 +1033,7 @@ static void usb_dwc2_ep0_handle_class(dwc2_dev_t *dev, const union usb_setup_pac
             //  dev->ep0_read_buffer_len =
             //      min(setup->raw.wLength, sizeof(dev->pipe[pipe].cdc_line_coding));
             //  dev->ep0_state = USB_DWC2_EP0_STATE_DATA_RECV;
+#endif
             break;
 
         default:
@@ -936,6 +1090,9 @@ void usb_dwc2_handle_events(dwc2_dev_t *dev)
     usb_dwc2_handle_interrupts(dev);
     usb_dwc2_cdc_bulk_out_poll(dev, USB_LEP_CDC_BULK_OUT);
     usb_dwc2_cdc_bulk_out_poll(dev, USB_LEP_CDC_BULK_OUT_2);
+#if defined(__arm__) && defined(M1N1_DIAG_FB)
+    usb_dwc2_diag_flush(dev);
+#endif
 }
 
 static void usb_dwc2_ep0_handle_xfer_done(dwc2_dev_t *dev)
@@ -1584,6 +1741,10 @@ dwc2_dev_t *usb_dwc2_init(u64 regs)
         goto error;
 
     dev->ep0_state = USB_DWC2_EP0_STATE_IDLE;
+
+#if defined(__arm__) && defined(M1N1_DIAG_FB)
+    usb_dwc2_diag_mark(0x004080ff, "INIT");
+#endif
 
     usb_debug_printf("init() done, usb_dwc2_handle_events = %p\n", usb_dwc2_handle_events);
 

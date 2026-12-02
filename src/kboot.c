@@ -855,33 +855,6 @@ static int dt_set_mac_addresses(void)
     return 0;
 }
 
-/*
- * Find an arm-io function node such as "wlan" or "bluetooth". Newer SoCs
- * put it directly below /arm-io, while A9-A11 put it below the UART that
- * talks to the module (e.g. /arm-io/uart2/wlan).
- */
-static int adt_find_arm_io_function(const char *name)
-{
-    char path[64];
-    snprintf(path, sizeof(path), "/arm-io/%s", name);
-    int anode = adt_path_offset(adt, path);
-    if (anode >= 0)
-        return anode;
-
-    int arm_io = adt_path_offset(adt, "/arm-io");
-    if (arm_io < 0)
-        return arm_io;
-
-    int child = arm_io;
-    ADT_FOREACH_CHILD(adt, child)
-    {
-        anode = adt_subnode_offset(adt, child, name);
-        if (anode >= 0)
-            return anode;
-    }
-    return -1;
-}
-
 static int dt_set_bluetooth_cal(int anode, int node, const char *adt_name, const char *fdt_name)
 {
     u32 len;
@@ -924,65 +897,6 @@ static int dt_set_bluetooth(void)
     if (ret)
         return ret;
 
-    return 0;
-}
-
-static int dt_set_touchscreen(void)
-{
-    static const struct {
-        const char *adt;
-        const char *fdt;
-    } calibrations[] = {
-        {"multi-touch-calibration", "apple,z2-cal-blob"},
-        {"orb-gap-cal", "apple,z2-orb-gap-cal-blob"},
-        {"orb-force-cal", "apple,z2-orb-force-cal-blob"},
-        {"shape-dynamic-accel-cal", "apple,z2-shape-accel-cal-blob"},
-        {"multitouch-to-display-offset", "apple,z2-display-offset-cal-blob"},
-        {"firefly-calibration", "apple,z2-firefly-cal-blob"},
-        {"firefly-p100-calibration", "apple,z2-firefly-p100-cal-blob"},
-        {"ext-multi-touch-calibration", "apple,z2-ext-cal-blob"},
-        {"pressure-effect-correction", "apple,z2-pressure-cal-blob"},
-        {"prox-calibration", "apple,z2-prox-cal-blob"},
-        /* iPad 8 (K1F19,9): its full-scale and Kona calibrations. */
-        {"pbr-calibration", "apple,z2-pbr-cal-blob"},
-        {"kona-2h-calibration", "apple,z2-kona-2h-cal-blob"},
-        /* iPhone X (hid-transport,k1): the 3D Touch calibrations its firmware loads. */
-        {"luna-force-calibration", "apple,luna-force-calibration"},
-        {"luna-pixel-map", "apple,luna-pixel-map"},
-        {"luna-shape-graffix-calibration", "apple,luna-shape-graffix-calibration"},
-        {"luna-shape-speaker-calibration", "apple,luna-shape-speaker-calibration"},
-        {"luna-shape-soc-calibration", "apple,luna-shape-soc-calibration"},
-        {"luna-shape-receiver-calibration", "apple,luna-shape-receiver-calibration"},
-        {"luna-shape-pmic-calibration", "apple,luna-shape-pmic-calibration"},
-        {"luna-shape-flex-noise", "apple,luna-shape-flex-noise"},
-        {"luna-racer-tmon-comp", "apple,luna-racer-tmon-comp"},
-        {"luna-afe-calibration", "apple,luna-afe-calibration"},
-        /* Which firmware variant this unit needs; the driver loads that one. */
-        {"hid-merge-personality", "apple,hid-merge-personality"},
-    };
-    const char *path = fdt_get_alias(dt, "touchscreen0");
-    if (path == NULL)
-        return 0;
-
-    int node = fdt_path_offset(dt, path);
-    if (node < 0)
-        bail("FDT: touchscreen0 alias points at nonexistent node\n");
-
-    int anode = adt_find_arm_io_function("multi-touch");
-    if (anode < 0) {
-        printf("ADT: multi-touch node not found\n");
-        return 0;
-    }
-
-    for (size_t i = 0; i < ARRAY_SIZE(calibrations); i++) {
-        u32 len;
-        const u8 *blob = adt_getprop(adt, anode, calibrations[i].adt, &len);
-        /* Unprovisioned units carry a "syscfg/..." reference instead of data. */
-        if (!blob || !len || (len >= 7 && !memcmp(blob, "syscfg/", 7)))
-            continue;
-        if (fdt_setprop(dt, node, calibrations[i].fdt, blob, len) < 0)
-            bail("FDT: failed to set %s\n", calibrations[i].fdt);
-    }
     return 0;
 }
 
@@ -1178,7 +1092,7 @@ static int dt_set_multitouch(void)
 {
     const char *path = fdt_get_alias(dt, "touchbar0");
     if (path == NULL)
-        return dt_set_touchscreen();
+        return dt_set_touchscreen(dt);
 
     int node = fdt_path_offset(dt, path);
     if (node < 0)

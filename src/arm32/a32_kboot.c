@@ -9,6 +9,7 @@
 
 #include "../kboot.h"
 #include "../adt.h"
+#include "../devicetree.h"
 #include "assert.h"
 #include "../firmware.h"
 #include "../heapblock.h"
@@ -384,6 +385,8 @@ int kboot_prepare_dt(void *fdt)
     if (dt_set_serial_number())
         return -1;
     if (dt_set_mac_addresses())
+        return -1;
+    if (dt_set_touchscreen(dt))
         return -1;
     if (dt_set_memory())
         return -1;
