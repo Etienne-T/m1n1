@@ -207,9 +207,8 @@ int dapf_init(const char *path, int index)
     }
 
     // The A7 ISP DART has no supported DAPF, and its gate powers up the ISP.
-    if (chip_id == S5L8960X &&
-        (node == adt_path_offset(adt, "/arm-io/dart-isp") ||
-         node == adt_path_offset(adt, "/arm-io/dart-isp0"))) {
+    if (chip_id == S5L8960X && (node == adt_path_offset(adt, "/arm-io/dart-isp") ||
+                                node == adt_path_offset(adt, "/arm-io/dart-isp0"))) {
         printf("dapf: Skipping unsupported ISP DART %s on A7\n", path);
         return -1;
     }
