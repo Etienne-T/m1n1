@@ -32,7 +32,9 @@
 #ifdef __arm__
 #include "arm32/a32_crumb.h"
 #else
-#define a32_crumb_stage(x) do {} while (0)
+#define a32_crumb_stage(x)                                                                         \
+    do {                                                                                           \
+    } while (0)
 #endif
 #include "xnuboot.h"
 
