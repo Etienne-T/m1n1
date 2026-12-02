@@ -50,9 +50,25 @@ void a32_diag_usb(u32 rgb, const char *l1, const char *l2);
 #define STRING_DESCRIPTOR_PRODUCT      2
 #define STRING_DESCRIPTOR_SERIAL       3
 
-#define CDC_DEVICE_CLASS    0xef
-#define CDC_DEVICE_SUBCLASS 0x02
-#define CDC_DEVICE_PROTOCOL 0x01
+/*
+ * The 32-bit build describes the first pipe as a complete CDC ACM function
+ * (IAD, header, call management and ACM descriptors) and accepts
+ * SET_LINE_CODING; that is what the iPhone 5 proxy was tested with. The
+ * 64-bit build keeps the descriptors its boards were tested with.
+ */
+#ifdef __arm__
+#define DWC2_CDC_ACM_FUNCTION 1
+#define CDC_DEVICE_CLASS      0xef
+#define CDC_DEVICE_SUBCLASS   0x02
+#define CDC_DEVICE_PROTOCOL   0x01
+#define CDC_BULK_INTERVAL     0
+#else
+#define DWC2_CDC_ACM_FUNCTION 0
+#define CDC_DEVICE_CLASS      0x02
+#define CDC_DEVICE_SUBCLASS   0 // unused
+#define CDC_DEVICE_PROTOCOL   0 // unused
+#define CDC_BULK_INTERVAL     10
+#endif
 
 #define CDC_USB_VID 0x1209
 #define CDC_USB_PID 0x316d
@@ -179,8 +195,13 @@ typedef struct dwc2_dev {
 u32 next_tx_fifo_addr = 0;
 static const struct usb_string_descriptor str_manufacturer =
     make_usb_string_descriptor("Asahi Linux");
+#if DWC2_CDC_ACM_FUNCTION
 static const struct usb_string_descriptor str_product =
     make_usb_string_descriptor("m1n1 uartproxy");
+#else
+static const struct usb_string_descriptor str_product =
+    make_usb_string_descriptor("m1n1 uartproxy " BUILD_TAG);
+#endif
 static const struct usb_string_descriptor str_serial_dummy = make_usb_string_descriptor("P-0");
 static const struct usb_string_descriptor *str_serial;
 
@@ -192,11 +213,15 @@ static const struct usb_string_descriptor_languages str_langs = {
 
 struct cdc_dev_desc {
     const struct usb_configuration_descriptor configuration;
+#if DWC2_CDC_ACM_FUNCTION
     const struct usb_interface_association_descriptor iad_cdc;
+#endif
     const struct usb_interface_descriptor interface_management;
+#if DWC2_CDC_ACM_FUNCTION
     const struct cdc_header_functional_descriptor cdc_header_func;
     const struct cdc_call_mgmt_functional_descriptor cdc_call_mgmt_func;
     const struct cdc_acm_functional_descriptor cdc_acm_func;
+#endif
     const struct cdc_union_functional_descriptor cdc_union_func;
     const struct usb_endpoint_descriptor endpoint_notification;
     const struct usb_interface_descriptor interface_data;
@@ -240,6 +265,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bMaxPower = 250,
 
         },
+#if DWC2_CDC_ACM_FUNCTION
     .iad_cdc =
         {
             .bLength = sizeof(cdc_configuration_descriptor.iad_cdc),
@@ -251,6 +277,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bFunctionProtocol = CDC_INTERFACE_PROTOCOL_NONE,
             .iFunction = 0,
         },
+#endif
     .interface_management =
         {
             .bLength = sizeof(cdc_configuration_descriptor.interface_management),
@@ -264,6 +291,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .iInterface = 0,
 
         },
+#if DWC2_CDC_ACM_FUNCTION
     .cdc_header_func =
         {
             .bFunctionLength = sizeof(cdc_configuration_descriptor.cdc_header_func),
@@ -286,6 +314,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bDescriptorSubtype = USB_CDC_ACM_SUBTYPE,
             .bmCapabilities = 0x02,
         },
+#endif
     .cdc_union_func =
         {
             .bFunctionLength = sizeof(cdc_configuration_descriptor.cdc_union_func),
@@ -328,7 +357,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bEndpointAddress = USB_ENDPOINT_ADDR_OUT(phyEndpoints[USB_LEP_CDC_BULK_OUT]),
             .bmAttributes = USB_ENDPOINT_ATTR_TYPE_BULK,
             .wMaxPacketSize = 512,
-            .bInterval = 0,
+            .bInterval = CDC_BULK_INTERVAL,
         },
     .endpoint_data_out =
         {
@@ -337,7 +366,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bEndpointAddress = USB_ENDPOINT_ADDR_IN(phyEndpoints[USB_LEP_CDC_BULK_IN] & 0xf),
             .bmAttributes = USB_ENDPOINT_ATTR_TYPE_BULK,
             .wMaxPacketSize = 512,
-            .bInterval = 0,
+            .bInterval = CDC_BULK_INTERVAL,
         },
 
     /*
@@ -401,7 +430,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bEndpointAddress = USB_ENDPOINT_ADDR_OUT(phyEndpoints[USB_LEP_CDC_BULK_OUT_2]),
             .bmAttributes = USB_ENDPOINT_ATTR_TYPE_BULK,
             .wMaxPacketSize = 512,
-            .bInterval = 0,
+            .bInterval = CDC_BULK_INTERVAL,
         },
     .sec_endpoint_data_out =
         {
@@ -410,7 +439,7 @@ static const struct cdc_dev_desc cdc_configuration_descriptor = {
             .bEndpointAddress = USB_ENDPOINT_ADDR_IN(phyEndpoints[USB_LEP_CDC_BULK_IN_2] & 0xf),
             .bmAttributes = USB_ENDPOINT_ATTR_TYPE_BULK,
             .wMaxPacketSize = 512,
-            .bInterval = 0,
+            .bInterval = CDC_BULK_INTERVAL,
         },
 };
 
@@ -874,8 +903,14 @@ static int usb_dwc2_ep0_start_data_recv_phase(dwc2_dev_t *dev)
 {
     // usb_debug_printf("ep0_start_data_send_phase: device was requested to recv %d on ep 0\n",
     // dev->ep0_read_buffer_len);
+#if DWC2_CDC_ACM_FUNCTION
     memset(dev->endpoints[USB_LEP_CTRL_OUT].xfer_buffer, 0, 64);
     usb_dwc2_ep_hw_recv(dev, USB_LEP_CTRL_OUT, 64, 1);
+#else
+    memset(dev->endpoints[USB_LEP_CTRL_OUT].xfer_buffer, 0xbb, dev->ep0_read_buffer_len);
+    usb_dwc2_ep_hw_recv(dev, USB_LEP_CTRL_OUT, dev->ep0_read_buffer_len,
+                        1); // should check if ep0_read_buffer_len is too large
+#endif
     return 0;
 }
 
@@ -984,10 +1019,21 @@ static void usb_dwc2_ep0_handle_class(dwc2_dev_t *dev, const union usb_setup_pac
             break;
 
         case USB_REQUEST_CDC_SET_LINE_CODING:
+#if DWC2_CDC_ACM_FUNCTION
             dev->ep0_read_buffer = dev->pipe[pipe].cdc_line_coding;
             dev->ep0_read_buffer_len =
                 min(setup->raw.wLength, sizeof(dev->pipe[pipe].cdc_line_coding));
             dev->ep0_state = USB_DWC2_EP0_STATE_DATA_RECV;
+#else
+            usb_dwc2_ep_set_stall(dev, 0, 1);
+            dev->ep0_state = USB_DWC2_EP0_STATE_IDLE;
+            // disable USB_REQUEST_CDC_SET_LINE_CODING for now, since it's useless for now
+            // A handler for setup transcations with data stage has less timewindow
+            //  dev->ep0_read_buffer = dev->pipe[pipe].cdc_line_coding;
+            //  dev->ep0_read_buffer_len =
+            //      min(setup->raw.wLength, sizeof(dev->pipe[pipe].cdc_line_coding));
+            //  dev->ep0_state = USB_DWC2_EP0_STATE_DATA_RECV;
+#endif
             break;
 
         default:
