@@ -35,6 +35,12 @@ pub const LINUX_DATA: Uuid = uuid!("0fc63daf-8483-4772-8e79-3d69d8477de4");
 #[cfg(target_arch = "arm")]
 const ZIMAGE_MAGIC: [u8; 4] = [0x18, 0x28, 0x6f, 0x01];
 
+/// The BLS architecture this build boots: a 32-bit zImage on the ARMv7 build.
+#[cfg(not(target_arch = "arm"))]
+const ARCHITECTURE: &str = "aa64";
+#[cfg(target_arch = "arm")]
+const ARCHITECTURE: &str = "arm";
+
 const ENTRIES_DIR: &str = "/loader/entries";
 const MAX_ENTRIES: usize = 64;
 const MAX_ENTRY_FILE: u64 = 64 * 1024;
@@ -708,9 +714,9 @@ fn check<IO: ReadWriteSeek>(entry: &mut Entry, dir: &Dir<IO>, roots: &[Uuid], de
     }
     if entry
         .get("architecture")
-        .is_some_and(|a| !a.eq_ignore_ascii_case("aa64"))
+        .is_some_and(|a| !a.eq_ignore_ascii_case(ARCHITECTURE))
     {
-        problems.push("architecture is not aa64".to_string());
+        problems.push(format!("architecture is not {}", ARCHITECTURE));
     }
     for key in ["linux", "devicetree"] {
         if entry.all(key).count() != 1 {
