@@ -1088,6 +1088,56 @@ static int dt_set_aop(void)
     return dt_set_aop_sensors(node);
 }
 
+/*
+ * The A8X's GPU (apple,t7001-gpu) writes its two bus bridges' settings after
+ * every power-on. They are the device's own: /arm-io/pmgr has them as
+ * bridge-settings-9 and bridge-settings-10, 33 little-endian {offset, value}
+ * pairs each (offsets relative to the bridge). The FDT property
+ * apple,bridge-settings is the same rows as big-endian cells, relative to the
+ * "bridges" region (the second bridge at +0x80000).
+ */
+#define GPU_BRIDGE_ROWS 33
+#define GPU_BRIDGE_STRIDE 0x80000
+
+static int dt_set_gpu_bridges(void)
+{
+    int node = fdt_node_offset_by_compatible(dt, -1, "apple,t7001-gpu");
+    if (node < 0)
+        return 0;
+
+    int pmgr = adt_path_offset(adt, "/arm-io/pmgr");
+    if (pmgr < 0) {
+        printf("ADT: GPU bridges: /arm-io/pmgr not found\n");
+        return 0;
+    }
+
+    static const char *const names[2] = {"bridge-settings-9", "bridge-settings-10"};
+    fdt32_t cells[2 * GPU_BRIDGE_ROWS * 2];
+
+    for (int b = 0; b < 2; b++) {
+        u32 len;
+        const u8 *row = adt_getprop(adt, pmgr, names[b], &len);
+        if (!row || len != GPU_BRIDGE_ROWS * 8) {
+            printf("ADT: GPU bridges: %s missing or not %d bytes, no settings\n", names[b],
+                   GPU_BRIDGE_ROWS * 8);
+            return 0;
+        }
+        for (int i = 0; i < GPU_BRIDGE_ROWS; i++) {
+            u32 off = (u32)row[8 * i] | (u32)row[8 * i + 1] << 8 | (u32)row[8 * i + 2] << 16 |
+                      (u32)row[8 * i + 3] << 24;
+            u32 val = (u32)row[8 * i + 4] | (u32)row[8 * i + 5] << 8 | (u32)row[8 * i + 6] << 16 |
+                      (u32)row[8 * i + 7] << 24;
+            cells[(b * GPU_BRIDGE_ROWS + i) * 2] = cpu_to_fdt32(off + b * GPU_BRIDGE_STRIDE);
+            cells[(b * GPU_BRIDGE_ROWS + i) * 2 + 1] = cpu_to_fdt32(val);
+        }
+    }
+
+    if (fdt_setprop(dt, node, "apple,bridge-settings", cells, sizeof(cells)))
+        printf("FDT: GPU bridges: failed to set apple,bridge-settings\n");
+    return 0;
+}
+
+
 static int dt_set_multitouch(void)
 {
     const char *path = fdt_get_alias(dt, "touchbar0");
@@ -3452,6 +3502,8 @@ int kboot_prepare_dt(void *fdt)
     if (dt_set_display())
         return -1;
     if (dt_set_gpu(dt))
+        return -1;
+    if (dt_set_gpu_bridges())
         return -1;
     if (dt_set_multitouch())
         return -1;
