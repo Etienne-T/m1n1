@@ -248,6 +248,27 @@ static int dt_set_serial_number(void)
     return 0;
 }
 
+static int dt_set_charger_calibration(void)
+{
+    int node = fdt_node_offset_by_compatible(dt, -1, "apple,pmu-d1972-charger");
+    if (node < 0)
+        return 0;
+
+    int anode = adt_path_offset(adt, "/charger");
+    u32 len;
+    const u8 *table =
+        anode < 0 ? NULL : adt_getprop(adt, anode, "usb-input-limit-calibration", &len);
+    if (!table || len < 12) {
+        printf("ADT: charger input-limit calibration missing\n");
+        return 0;
+    }
+    if (fdt_setprop(dt, node, "apple,usb-input-limit-calibration", table, len) < 0)
+        bail("FDT: failed to set apple,usb-input-limit-calibration\n");
+    printf("FDT: charger input-limit calibration, %u bytes\n", len);
+
+    return 0;
+}
+
 static const struct {
     const char *alias;
     const char *fdt_property;
@@ -436,6 +457,8 @@ int kboot_prepare_dt(void *fdt)
     if (dt_set_fb())
         return -1;
     if (dt_set_serial_number())
+        return -1;
+    if (dt_set_charger_calibration())
         return -1;
     if (dt_set_mac_addresses())
         return -1;
