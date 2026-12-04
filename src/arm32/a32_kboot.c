@@ -248,6 +248,27 @@ static int dt_set_serial_number(void)
     return 0;
 }
 
+static int dt_set_charger_calibration(void)
+{
+    int node = fdt_node_offset_by_compatible(dt, -1, "apple,pmu-d1972-charger");
+    if (node < 0)
+        return 0;
+
+    int anode = adt_path_offset(adt, "/charger");
+    u32 len;
+    const u8 *table =
+        anode < 0 ? NULL : adt_getprop(adt, anode, "usb-input-limit-calibration", &len);
+    if (!table || len < 12) {
+        printf("ADT: charger input-limit calibration missing\n");
+        return 0;
+    }
+    if (fdt_setprop(dt, node, "apple,usb-input-limit-calibration", table, len) < 0)
+        bail("FDT: failed to set apple,usb-input-limit-calibration\n");
+    printf("FDT: charger input-limit calibration, %u bytes\n", len);
+
+    return 0;
+}
+
 static const struct {
     const char *alias;
     const char *fdt_property;
@@ -354,6 +375,59 @@ static void *alloc_above_kernel(size_t size, size_t align)
     return heapblock_alloc_aligned(size, align);
 }
 
+/*
+ * The live ADT for Linux as an MTD named "adt" (phram), as the arm64 m1n1 gives
+ * it: Orchard's install receiver reads the ECID there. A copy above the kernel
+ * window, so the decompressor can't overwrite it before Linux reserves it.
+ */
+static int dt_set_adt_phram(void)
+{
+    u32 size = ALIGN_UP(cur_boot_args.devtree_size, SZ_4K);
+    void *copy;
+    char name[48];
+    fdt32_t reg[2];
+
+    if (!adt || !cur_boot_args.devtree_size) {
+        printf("FDT: no ADT to publish\n");
+        return 0;
+    }
+    /*
+     * Only the installer needs the ADT: without a place to publish it, boot
+     * on without it rather than lose USB serial and SSH.
+     */
+    int rmem = fdt_path_offset(dt, "/reserved-memory");
+    if (rmem < 0) {
+        printf("FDT: /reserved-memory not found, no ADT MTD\n");
+        return 0;
+    }
+    if (fdt_address_cells(dt, rmem) != 1 || fdt_size_cells(dt, rmem) != 1) {
+        printf("FDT: /reserved-memory cells are not 1/1, no ADT MTD\n");
+        return 0;
+    }
+
+    copy = alloc_above_kernel(size, SZ_4K);
+    if (!copy) {
+        printf("FDT: no memory for the ADT copy, no ADT MTD\n");
+        return 0;
+    }
+    memset(copy, 0, size);
+    memcpy(copy, adt, cur_boot_args.devtree_size);
+
+    snprintf(name, sizeof(name), "flash@%x", (u32)copy);
+    int node = fdt_add_subnode(dt, rmem, name);
+    if (node < 0)
+        bail("FDT: couldn't add the ADT phram node\n");
+    reg[0] = cpu_to_fdt32((u32)copy);
+    reg[1] = cpu_to_fdt32(size);
+    if (fdt_setprop_string(dt, node, "compatible", "phram") ||
+        fdt_setprop(dt, node, "reg", reg, sizeof(reg)) ||
+        fdt_setprop_string(dt, node, "label", "adt"))
+        bail("FDT: couldn't set up the ADT phram node\n");
+
+    printf("FDT: ADT (0x%x bytes) as MTD \"adt\" at %p\n", cur_boot_args.devtree_size, copy);
+    return 0;
+}
+
 int kboot_prepare_dt(void *fdt)
 {
     u32 floor = (u32)cur_boot_args.phys_base + KERNEL_WINDOW;
@@ -384,9 +458,13 @@ int kboot_prepare_dt(void *fdt)
         return -1;
     if (dt_set_serial_number())
         return -1;
+    if (dt_set_charger_calibration())
+        return -1;
     if (dt_set_mac_addresses())
         return -1;
     if (dt_set_touchscreen(dt))
+        return -1;
+    if (dt_set_adt_phram())
         return -1;
     if (dt_set_memory())
         return -1;
