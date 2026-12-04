@@ -370,17 +370,27 @@ static int dt_set_adt_phram(void)
         printf("FDT: no ADT to publish\n");
         return 0;
     }
+    /*
+     * Only the installer needs the ADT: without a place to publish it, boot
+     * on without it rather than lose USB serial and SSH.
+     */
+    int rmem = fdt_path_offset(dt, "/reserved-memory");
+    if (rmem < 0) {
+        printf("FDT: /reserved-memory not found, no ADT MTD\n");
+        return 0;
+    }
+    if (fdt_address_cells(dt, rmem) != 1 || fdt_size_cells(dt, rmem) != 1) {
+        printf("FDT: /reserved-memory cells are not 1/1, no ADT MTD\n");
+        return 0;
+    }
+
     copy = alloc_above_kernel(size, SZ_4K);
-    if (!copy)
-        bail("FDT: no memory for the ADT copy\n");
+    if (!copy) {
+        printf("FDT: no memory for the ADT copy, no ADT MTD\n");
+        return 0;
+    }
     memset(copy, 0, size);
     memcpy(copy, adt, cur_boot_args.devtree_size);
-
-    int rmem = fdt_path_offset(dt, "/reserved-memory");
-    if (rmem < 0)
-        bail("FDT: /reserved-memory not found\n");
-    if (fdt_address_cells(dt, rmem) != 1 || fdt_size_cells(dt, rmem) != 1)
-        bail("FDT: /reserved-memory cells are not 1/1\n");
 
     snprintf(name, sizeof(name), "flash@%x", (u32)copy);
     int node = fdt_add_subnode(dt, rmem, name);
