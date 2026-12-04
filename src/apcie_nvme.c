@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Read-only NVMe for A9 (S8000, S8003) and A10 (T8010), where ANS is an NVMe
- * endpoint behind the apcie (H8P/H9P) PCIe root complex instead of an
- * ASC-attached controller.
+ * Read-only NVMe for A9 (S8000, S8003), A10 (T8010) and A10X (T8011), where
+ * ANS is an NVMe endpoint behind the apcie (H8P/H9P) PCIe root complex instead
+ * of an ASC-attached controller.
  *
  * The bring-up follows Linux's pcie-apple-h9p.c and pci-apple-ans.c: the
  * SoC's root complex and port 0 setup, NVMMU with the SART aperture onto
@@ -27,13 +27,15 @@
 #define NVMMU_PATH  "/arm-io/nvme-mmu0"
 #define GPIO_PATH   "/arm-io/gpio"
 
-/* /arm-io/apcie reg indexes */
-#define APCIE_REG_CONFIG 0
-#define APCIE_REG_PORT0  1
-#define APCIE_REG_NVMMU  2
-#define APCIE_REG_RC     9
-#define APCIE_REG_PHY    10
-#define APCIE_REG_PHY_IP 11
+/* /arm-io/apcie reg indexes (4-port S8000/S8003/T8010; T8011 has 6 ports) */
+#define APCIE_REG_CONFIG    0
+#define APCIE_REG_PORT0     1
+#define APCIE_REG_NVMMU     2
+#define APCIE_REG_RC        9
+#define APCIE_REG_PHY       10
+#define APCIE_REG_PHY_IP    11
+#define T8011_APCIE_REG_RC  13
+#define T8011_APCIE_REG_PHY 14
 
 #define RC_COMMON_CTL0           0x0004
 #define RC_COMMON_CTL1           0x0014
@@ -48,6 +50,12 @@
 #define RC_PORT0_LINK_RATE       0x4020
 #define RC_PORT0_PWR             0x0114
 #define LINK_SPEED_8GT           3
+
+#define T8011_RC_COMMON_STAT       0x0024
+#define T8011_RC_PORT0_STAT        0x0104
+#define T8011_RC_NAND_SYSCLK       0x0110
+#define T8011_RC_PORT0_PIPE_RESET  0x0128
+#define T8011_PORT_LINKSTS_PIPECLK BIT(2)
 
 #define PHY_PORTMASK 0x000c
 
@@ -283,6 +291,50 @@ static const struct apcie_tunable s8000_config_tunables[] = {
     {0x0154, 0x00f8ff00, 0x00001900},
 };
 
+/*
+ * T8011 (A10X, iPad Pro 2): AppleT8011PCIe's PHY, RC common (global + port 0),
+ * and port 0 tunables (ADT apcie, iPadOS 17.7.11 21H461; matches Linux's
+ * pcie-apple-h9p.c).
+ */
+static const struct apcie_tunable t8011_phy_tunables[] = {
+    {0x0814, 0x00000001, 0x00000001}, {0x0914, 0x0000001f, 0x00000006},
+    {0x0918, 0x0000001f, 0x00000006}, {0x091c, 0x0000001f, 0x00000006},
+    {0x0934, 0x00000007, 0x00000007}, {0x0958, 0x0000001f, 0x00000018},
+    {0x095c, 0x0000000f, 0x00000000}, {0x0960, 0x0000000f, 0x00000000},
+    {0x0964, 0x00000001, 0x00000001}, {0x09ac, 0x0000001f, 0x00000006},
+    {0x09b0, 0x0000001f, 0x00000006}, {0x09b4, 0x0000001f, 0x00000006},
+    {0x0a3c, 0x0000001f, 0x00000006}, {0x0a40, 0x0000001f, 0x00000006},
+    {0x0a44, 0x0000001f, 0x00000006}, {0x0acc, 0x0000001f, 0x00000006},
+    {0x0ad0, 0x0000001f, 0x00000006}, {0x0ad4, 0x0000001f, 0x00000006},
+    {0x0b5c, 0x0000001f, 0x00000006}, {0x0b60, 0x0000001f, 0x00000006},
+    {0x0b64, 0x0000001f, 0x00000006}, {0x0bec, 0x0000001f, 0x00000006},
+    {0x0bf0, 0x0000001f, 0x00000006}, {0x0bf4, 0x0000001f, 0x00000006},
+};
+
+static const struct apcie_tunable t8011_rc_common_tunables[] = {
+    {0x0008, 0x7f7f7f7f, 0x00000000}, {0x000c, 0x00073f3f, 0x00043f00},
+    {0x0010, 0x00000700, 0x00000000}, {0x0018, 0x00ffffff, 0x000c0960},
+    {0x001c, 0x00001fff, 0x0000092c}, {0x0028, 0x000000ff, 0x00000009},
+    {0x0100, 0x31100010, 0x21000000}, {0x0108, 0x00000707, 0x00000000},
+    {0x010c, 0x00073f3f, 0x00043f00}, {0x0114, 0x00000011, 0x00000001},
+    {0x0118, 0x00000007, 0x00000000}, {0x011c, 0x00073f3f, 0x00043f00},
+    {0x0120, 0x0333003f, 0x0111000f}, {0x0130, 0x000000ff, 0x0000000f},
+    {0x0138, 0x000001ff, 0x000000f2}, {0x0100, 0x00000010, 0x00000010},
+};
+
+static const struct apcie_tunable t8011_config_tunables[] = {
+    {0x0164, 0x00f8ff00, 0x00000000},
+    {0x08a8, 0x00ffff0f, 0x00001001},
+    {0x08e0, 0x00000005, 0x00000005},
+};
+
+static const struct apcie_tunable t8011_port_tunables[] = {
+    {0x0090, 0x00ffffff, 0x0003a980}, {0x0130, 0x0000000f, 0x00000007},
+    {0x0134, 0x00000001, 0x00000001}, {0x0138, 0x00007f7f, 0x00000000},
+    {0x013c, 0x00000003, 0x00000002}, {0x0140, 0x0073ffff, 0x00703d09},
+    {0x0130, 0x00000002, 0x00000000}, /* storage port override */
+};
+
 struct apcie_tunables {
     const struct apcie_tunable *regs;
     size_t count;
@@ -294,6 +346,9 @@ struct apcie_soc {
     const char *compatible;
     int (*setup_common)(void);
     int (*setup_link)(void);
+    int reg_rc;
+    int reg_phy;
+    bool has_nand_sysclk;
     u32 l1ss_ctl1;
     u32 nvmmu_init_busy;
     bool nvmmu_inv_fifo;
@@ -339,7 +394,7 @@ static u32 *tcbs, *tcb_table, *sgls;
 static u64 *dart_l1, *dart_l2;
 static struct queue adminq, ioq;
 static void *identify_buf;
-static bool powered, link_up, controller_on, initialized;
+static bool powered, port_started, link_up, nvmmu_started, dart_started, controller_on, initialized;
 static const struct apcie_soc *soc;
 static u32 max_blocks;
 
@@ -471,8 +526,8 @@ static int read_adt(void)
     if (get_reg(APCIE_PATH, APCIE_REG_CONFIG, &cfg_base, NULL) < 0 ||
         get_reg(APCIE_PATH, APCIE_REG_PORT0, &port_base, NULL) < 0 ||
         get_reg(APCIE_PATH, APCIE_REG_NVMMU, &nvmmu_base, NULL) < 0 ||
-        get_reg(APCIE_PATH, APCIE_REG_RC, &rc_base, NULL) < 0 ||
-        get_reg(APCIE_PATH, APCIE_REG_PHY, &phy_base, NULL) < 0 ||
+        get_reg(APCIE_PATH, soc->reg_rc, &rc_base, NULL) < 0 ||
+        get_reg(APCIE_PATH, soc->reg_phy, &phy_base, NULL) < 0 ||
         (soc->has_phy_ip && get_reg(APCIE_PATH, APCIE_REG_PHY_IP, &phy_ip_base, NULL) < 0) ||
         get_reg(DART_PATH, 0, &dart_base, NULL) < 0 ||
         get_reg(GPIO_PATH, 0, &gpio_base, NULL) < 0 || get_gpio("function-perst", &perst_pin) < 0 ||
@@ -490,6 +545,24 @@ static int read_adt(void)
     }
     hmb_base = region[0];
     hmb_size = region[1];
+
+    if (soc->has_nand_sysclk) {
+        int apcie = adt_path_offset(adt, APCIE_PATH);
+        u32 len = 0;
+        const void *prop = apcie >= 0 ? adt_getprop(adt, apcie, "lane-cfg", &len) : NULL;
+        if (prop) {
+            u32 lane_cfg = 0;
+            if (len != sizeof(lane_cfg)) {
+                printf("apcie-nvme: invalid T8011 lane-cfg length %u\n", len);
+                return -1;
+            }
+            memcpy(&lane_cfg, prop, sizeof(lane_cfg));
+            if (lane_cfg) {
+                printf("apcie-nvme: unsupported T8011 lane-cfg 0x%x\n", lane_cfg);
+                return -1;
+            }
+        }
+    }
     return 0;
 }
 
@@ -778,11 +851,144 @@ static int s8003_setup_link(void)
     return s8003_setup_link_once();
 }
 
+/* apple_t8011_setup_common: six independent x1 lanes */
+static int t8011_setup_common(void)
+{
+    write32(rc_base + RC_COMMON_CTL0, BIT(4));
+    apply_tunables(phy_base, t8011_phy_tunables, ARRAY_SIZE(t8011_phy_tunables));
+    write32(rc_base + RC_COMMON_CTL3, BIT(0));
+    if (wait32(rc_base + T8011_RC_COMMON_STAT, BIT(0), BIT(0), 250000, "common PHY init"))
+        return -1;
+    clear32(rc_base + 0x30, BIT(0));
+    apply_tunables(rc_base, t8011_rc_common_tunables, ARRAY_SIZE(t8011_rc_common_tunables));
+    return 0;
+}
+
+/* apple_t8011_setup_port for storage port 0 */
+static int t8011_setup_link(void)
+{
+    u64 root = cfg_addr(0);
+    u32 state = ltssm_state();
+
+    if (state >= LTSSM_L0 && state <= LTSSM_L1_IDLE) {
+        /*
+         * A warm link from iBoot may still have the endpoint enabled with its
+         * own queues; assert PERST# and reset the port before reprogramming
+         * NVMMU/DART mappings.
+         */
+        printf("apcie-nvme: port 0 link already up (0x%x), resetting\n", state);
+        write32(port_base + PORT_IRQMASK, 0xffffffff);
+        clear32(port_base + PORT_LTSSMCTL, BIT(0));
+        gpio_output(perst_pin, 0);
+        udelay(10000);
+        write32(port_base + PORT_IRQSTAT, read32(port_base + PORT_IRQSTAT));
+        write32(rc_base + T8011_RC_NAND_SYSCLK, 0);
+        read32(rc_base + T8011_RC_NAND_SYSCLK);
+        clear32(rc_base + RC_PORT0_CTL2, BIT(0));
+        clear32(rc_base + RC_PORT0_CTL1, BIT(0));
+        udelay(60);
+        clear32(rc_base + RC_PORT0_CTL0, BIT(0));
+        mdelay(10);
+    }
+
+    gpio_output(perst_pin, 0);
+    udelay(150);
+
+    /* Enable NVMe mode (NAND sysclk) */
+    write32(rc_base + RC_COMMON_CTL1, 1);
+    udelay(150);
+    write32(rc_base + T8011_RC_NAND_SYSCLK, 1);
+    read32(rc_base + T8011_RC_NAND_SYSCLK);
+
+    clear32(rc_base + RC_PORT0_CTL2, BIT(0));
+    set32(rc_base + RC_PORT0_CTL1, BIT(0));
+    if (wait32(rc_base + T8011_RC_COMMON_STAT, BIT(4), BIT(4), 250000, "port 0 ready"))
+        return -1;
+    udelay(150);
+
+    clear32(rc_base + T8011_RC_PORT0_PIPE_RESET, BIT(4));
+    if (wait32(rc_base + T8011_RC_PORT0_STAT, BIT(0), 0, 250000, "port 0 reset"))
+        return -1;
+
+    set32(rc_base + RC_PORT0_CTL0, BIT(0));
+    clear32(rc_base + RC_PORT0_CTL0, BIT(8));
+    udelay(150);
+    set32(rc_base + RC_PORT0_CTL2, BIT(0));
+
+    /* Wait for pipe-clock ungated (LINKSTS bit 2 == 0) on two consecutive 5 ms samples */
+    int ready = 0;
+    u64 timeout = timeout_calculate(250000);
+    while (ready < 2) {
+        if (timeout_expired(timeout)) {
+            printf("apcie-nvme: port 0 pipe clock timeout (0x%x)\n",
+                   read32(port_base + PORT_LINKSTS));
+            return -1;
+        }
+        udelay(5000);
+        if (read32(port_base + PORT_LINKSTS) & T8011_PORT_LINKSTS_PIPECLK)
+            ready = 0;
+        else
+            ready++;
+    }
+
+    write32(rc_base + RC_PORT0_LINK_RATE, LINK_SPEED_8GT);
+
+    u32 cap = find_cap(root, 0x10);
+    if (!cap) {
+        printf("apcie-nvme: root port missing PCIe capability\n");
+        return -1;
+    }
+    mask16(root + cap + 0x30, 0xf, LINK_SPEED_8GT);
+    apply_tunables(root, t8011_config_tunables, ARRAY_SIZE(t8011_config_tunables));
+    apply_tunables(port_base, t8011_port_tunables, ARRAY_SIZE(t8011_port_tunables));
+    set32(root + CFG_PORT_MISC, BIT(0));
+    set32(root + 0x80c, BIT(17));
+    set32(root + 0x890, BIT(9) | BIT(12));
+
+    write32(port_base + PORT_IRQMASK, PORT_IRQMASK_PRE_LINK);
+    write32(port_base + PORT_IRQSTAT, PORT_IRQSTAT_PRE_LINK);
+    set32(port_base + PORT_ENABLE, PORT_ENABLE_APPLE);
+    write32(port_base + PORT_MSICTL, PORT_MSICTL_INIT);
+    write32(port_base + PORT_MSIVECBASE, 0);
+    write32(port_base + PORT_IRQMASK, PORT_IRQMASK_LINK_UP);
+
+    gpio_output(perst_pin, 1);
+    set32(port_base + PORT_LTSSMCTL, BIT(0));
+    timeout = timeout_calculate(500000);
+    while (true) {
+        state = ltssm_state();
+        if (state >= LTSSM_L0 && state <= LTSSM_L1_IDLE)
+            break;
+        if (timeout_expired(timeout)) {
+            printf("apcie-nvme: port 0 link did not reach L0 (0x%x)\n",
+                   read32(port_base + PORT_LINKSTS));
+            return -1;
+        }
+    }
+    mdelay(100);
+    return 0;
+}
+
 static const struct apcie_soc apcie_socs[] = {
+    {
+        .compatible = "apcie,t8011",
+        .setup_common = t8011_setup_common,
+        .setup_link = t8011_setup_link,
+        .reg_rc = T8011_APCIE_REG_RC,
+        .reg_phy = T8011_APCIE_REG_PHY,
+        .has_nand_sysclk = true,
+        .l1ss_ctl1 = 0x40550000,
+        .nvmmu_init_busy = NVMMU_TCB_CTRL_INIT,
+        /* pinctrl-apple-gpio direction_output; also clears INPUT_ENABLE */
+        .gpio_mask = 0x26f,
+        .gpio_value = 0x2,
+    },
     {
         .compatible = "apcie,t8010",
         .setup_common = t8010_setup_common,
         .setup_link = t8010_setup_link,
+        .reg_rc = APCIE_REG_RC,
+        .reg_phy = APCIE_REG_PHY,
         /* t8010_setup_link programs lane 0 through the phy-ip window */
         .has_phy_ip = true,
         .l1ss_ctl1 = 0x40550000,
@@ -795,6 +1001,8 @@ static const struct apcie_soc apcie_socs[] = {
         .compatible = "apcie,s8003",
         .setup_common = s8003_setup_common,
         .setup_link = s8003_setup_link,
+        .reg_rc = APCIE_REG_RC,
+        .reg_phy = APCIE_REG_PHY,
         .l1ss_ctl1 = 0x40440000,
         .nvmmu_init_busy = NVMMU_TCB_CTRL_INIT,
         .nvmmu_inv_fifo = true,
@@ -809,6 +1017,8 @@ static const struct apcie_soc apcie_socs[] = {
         .compatible = "apcie,s8000",
         .setup_common = s8003_setup_common,
         .setup_link = s8003_setup_link,
+        .reg_rc = APCIE_REG_RC,
+        .reg_phy = APCIE_REG_PHY,
         .l1ss_ctl1 = 0x40440000, /* n66 pci-l1pm-control without its enable bits */
         .nvmmu_init_busy = NVMMU_TCB_CTRL_INIT,
         .nvmmu_inv_fifo = true,
@@ -823,8 +1033,6 @@ static const struct apcie_soc apcie_socs[] = {
 static int setup_endpoint(void)
 {
     u64 root = cfg_addr(0);
-
-    link_up = true;
 
     u32 window = (BAR_PCI >> 16) & 0xfff0;
     write32(root + 0x18, 0x00010100);
@@ -846,6 +1054,8 @@ static int setup_endpoint(void)
         printf("apcie-nvme: unexpected endpoint 0x%08x\n", ids);
         return -1;
     }
+
+    link_up = true;
 
     write32(ep + 0x10, BAR_PCI | 0x4);
     write32(ep + 0x14, 0);
@@ -870,6 +1080,7 @@ static int setup_nvmmu(void)
     if (!tcbs || !tcb_table || !sgls)
         return -1;
 
+    nvmmu_started = true;
     if (soc->nvmmu_inv_fifo) {
         /* iOS's S8003 order: FIFO drained, SART off, TCB table, then base */
         if (wait32(port_base + S8003_PORT_NVMMU_INV_FIFO, BIT(0), BIT(0), 20000, "NVMMU FIFO"))
@@ -952,6 +1163,7 @@ static int setup_dart(void)
     dart_l1[0] = (u64)dart_l2 | DART_PTE_VALID;
     dc_civac_range(dart_l1, SZ_4K);
 
+    dart_started = true;
     u32 ttbr = ((u64)dart_l1 >> 12) | DART_TTBR_VALID;
     mask32(dart_base + DART_TCR, 0xff, 0);
     for (int i = 0; i < 4; i++)
@@ -1000,8 +1212,12 @@ static u64 queue_iova(int index)
     return QUEUE_IOVA + index * SZ_4K;
 }
 
-/* Only these opcodes exist in this driver: no write path. */
-static bool submit(struct queue *q, struct nvme_sqe *cmd)
+/*
+ * Only these opcodes exist in this driver: no write path.
+ * Returns 0 on success, 1 on a clean NVMe error completion, or -1 on timeout
+ * or protocol mismatch (where the controller may still hold the command/DMA).
+ */
+static int submit(struct queue *q, struct nvme_sqe *cmd)
 {
     cmd->cid = ++q->cid;
     q->sq[q->sq_tail] = *cmd;
@@ -1021,7 +1237,7 @@ static bool submit(struct queue *q, struct nvme_sqe *cmd)
         if (timeout_expired(timeout)) {
             printf("apcie-nvme: opcode 0x%x: no completion (CSTS 0x%x)\n", cmd->opcode,
                    read32(BAR_CPU + NVME_CSTS));
-            return false;
+            return -1;
         }
     }
 
@@ -1030,11 +1246,26 @@ static bool submit(struct queue *q, struct nvme_sqe *cmd)
         q->phase ^= 1;
     write32(BAR_CPU + NVME_DOORBELL + (2 * q->qid + 1) * doorbell_stride, q->cq_head);
 
+    if (cqe.sq_id != q->qid || cqe.cid != cmd->cid) {
+        printf("apcie-nvme: opcode 0x%x: unexpected completion (sqid %u/%u cid %u/%u)\n",
+               cmd->opcode, cqe.sq_id, q->qid, cqe.cid, cmd->cid);
+        return -1;
+    }
+
     if (cqe.status >> 1) {
         printf("apcie-nvme: opcode 0x%x failed: status 0x%x\n", cmd->opcode, cqe.status >> 1);
-        return false;
+        return 1;
     }
-    return true;
+    return 0;
+}
+
+static void abort_controller(void)
+{
+    if (!controller_on)
+        return;
+    clear32(BAR_CPU + NVME_CC, NVME_CC_EN);
+    wait32(BAR_CPU + NVME_CSTS, NVME_CSTS_RDY, 0, 2000000, "disable after timeout");
+    controller_on = false;
 }
 
 /*
@@ -1055,21 +1286,28 @@ static bool flatdma_read_cmd(struct queue *q, struct nvme_sqe *cmd, u32 tag, voi
     dc_civac_range(buf, npages * SZ_4K);
     cmd->flags = NVME_FLAG_FLATDMA;
     cmd->prp1 = tcb_map(tag, buf, npages, true);
-    bool ok = submit(q, cmd);
-    tcb_retire(tag);
-    dc_civac_range(buf, npages * SZ_4K);
-    if (!ok)
+    int status = submit(q, cmd);
+    if (status < 0)
+        abort_controller();
+    if (status != 0) {
+        tcb_retire(tag);
+        dc_civac_range(buf, npages * SZ_4K);
         return false;
+    }
 
     u64 timeout = timeout_calculate(DATA_WAIT_TIMEOUT);
     while (mark[0] == DATA_MARK && mark[1] == ~DATA_MARK) {
         if (timeout_expired(timeout)) {
             printf("apcie-nvme: read of lba 0x%x: no data %u us after completion\n", cmd->cdw10,
                    DATA_WAIT_TIMEOUT);
+            abort_controller();
+            tcb_retire(tag);
+            dc_civac_range(buf, npages * SZ_4K);
             return false;
         }
         dc_civac_range((void *)mark, 16);
     }
+    tcb_retire(tag);
     dc_civac_range(buf, npages * SZ_4K);
     return true;
 }
@@ -1156,7 +1394,7 @@ static int create_io_queues(void)
     cmd.prp1 = queue_iova(3);
     cmd.cdw10 = (QUEUE_DEPTH - 1) << 16 | 1;
     cmd.cdw11 = 1; /* physically contiguous, no interrupts */
-    if (!submit(&adminq, &cmd))
+    if (submit(&adminq, &cmd) != 0)
         return -1;
 
     memset(&cmd, 0, sizeof(cmd));
@@ -1164,7 +1402,7 @@ static int create_io_queues(void)
     cmd.prp1 = queue_iova(2);
     cmd.cdw10 = (QUEUE_DEPTH - 1) << 16 | 1;
     cmd.cdw11 = 1 << 16 | 1;
-    return submit(&adminq, &cmd) ? 0 : -1;
+    return submit(&adminq, &cmd) == 0 ? 0 : -1;
 }
 
 static void stop_controller(void)
@@ -1206,15 +1444,24 @@ static void port_down(void)
     write32(port_base + PORT_IRQMASK, 0xffffffff);
     clear32(port_base + PORT_LTSSMCTL, BIT(0));
     gpio_output(perst_pin, 0);
-    write32(nvmmu_base + NVMMU_SART_CTRL, 0);
-    mask32(dart_base + DART_TCR, 0xff, 0);
-    for (int i = 0; i < 4; i++)
-        write32(dart_base + DART_TTBR(i), 0);
+    if (nvmmu_started)
+        write32(nvmmu_base + NVMMU_SART_CTRL, 0);
+    if (dart_started) {
+        mask32(dart_base + DART_TCR, 0xff, 0);
+        for (int i = 0; i < 4; i++)
+            write32(dart_base + DART_TTBR(i), 0);
+    }
     udelay(10000);
     write32(port_base + PORT_IRQSTAT, read32(port_base + PORT_IRQSTAT));
+    if (soc->has_nand_sysclk) {
+        write32(rc_base + T8011_RC_NAND_SYSCLK, 0);
+        read32(rc_base + T8011_RC_NAND_SYSCLK);
+        clear32(rc_base + RC_PORT0_CTL2, BIT(0));
+    }
     clear32(rc_base + RC_PORT0_CTL1, BIT(0)); /* reference clock */
     udelay(60);
-    clear32(rc_base + RC_PORT0_PWR, BIT(0));
+    if (!soc->has_nand_sysclk)
+        clear32(rc_base + RC_PORT0_PWR, BIT(0));
     clear32(rc_base + RC_PORT0_CTL0, BIT(0));
 }
 
@@ -1243,10 +1490,12 @@ void apcie_nvme_shutdown(void)
         return;
     if (controller_on)
         stop_controller();
-    port_down();
+    if (port_started)
+        port_down();
     pmgr_adt_power_disable(APCIE_PATH);
     free_all();
-    powered = link_up = controller_on = initialized = false;
+    powered = port_started = link_up = nvmmu_started = dart_started = controller_on = initialized =
+        false;
     printf("apcie-nvme: shut down\n");
 }
 
@@ -1271,8 +1520,14 @@ bool apcie_nvme_init(void)
     }
     powered = true;
 
-    if (soc->setup_common() || soc->setup_link() || setup_endpoint() || setup_nvmmu() ||
-        enable_controller() || create_io_queues()) {
+    if (soc->setup_common()) {
+        apcie_nvme_shutdown();
+        return false;
+    }
+
+    port_started = true;
+    if (soc->setup_link() || setup_endpoint() || setup_nvmmu() || enable_controller() ||
+        create_io_queues()) {
         apcie_nvme_shutdown();
         return false;
     }
@@ -1299,7 +1554,12 @@ bool apcie_nvme_read_blocks(u64 lba, u32 count, void *buffer)
     cmd.cdw10 = lba;
     cmd.cdw11 = lba >> 32;
     cmd.cdw12 = count - 1;
-    return flatdma_read_cmd(&ioq, &cmd, TAG_READ, buffer, count);
+    if (!flatdma_read_cmd(&ioq, &cmd, TAG_READ, buffer, count)) {
+        if (!controller_on)
+            apcie_nvme_shutdown();
+        return false;
+    }
+    return true;
 }
 
 bool apcie_nvme_read(u64 lba, void *buffer)
