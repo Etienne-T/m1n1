@@ -961,14 +961,12 @@ pub unsafe extern "C" fn adt_getprop_copy(
         Err(e) => return e as c_int,
     };
 
+    if p.size as usize != len {
+        return AdtError::BadLength as c_int;
+    }
+
     match p.copy_raw(out as usize) {
-        Ok(l) => {
-            if l != len {
-                return AdtError::BadLength as c_int;
-            } else {
-                return len as c_int;
-            }
-        }
+        Ok(_) => len as c_int,
         Err(e) => e as c_int,
     }
 }
