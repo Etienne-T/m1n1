@@ -1096,7 +1096,7 @@ static int dt_set_aop(void)
  * apple,bridge-settings is the same rows as big-endian cells, relative to the
  * "bridges" region (the second bridge at +0x80000).
  */
-#define GPU_BRIDGE_ROWS 33
+#define GPU_BRIDGE_ROWS   33
 #define GPU_BRIDGE_STRIDE 0x80000
 
 static int dt_set_gpu_bridges(void)
@@ -1136,7 +1136,6 @@ static int dt_set_gpu_bridges(void)
         printf("FDT: GPU bridges: failed to set apple,bridge-settings\n");
     return 0;
 }
-
 
 static int dt_set_multitouch(void)
 {
