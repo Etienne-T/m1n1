@@ -1232,24 +1232,34 @@ static void usb_dwc2_cdc_start_bulk_in_xfer(dwc2_dev_t *dev, u8 endpoint_number)
     if (!device2host)
         return;
 
+    /* Send the pending zero-length packet before any data queued since the last chunk. */
+    if (dev->endpoints[endpoint_number].zlp_pending) {
+        dev->endpoints[endpoint_number].zlp_pending = false;
+        usb_dwc2_ep_hw_send(dev, endpoint_number, 0, 1);
+        dev->endpoints[endpoint_number].xfer_in_progress = true;
+        return;
+    }
+
     /* The bulk IN endpoints transfer from their DMA_BUFFER_SIZE slot of the DMA page. */
     size_t len =
         ringbuffer_read(dev->endpoints[endpoint_number].xfer_buffer, DMA_BUFFER_SIZE, device2host);
 
-    if (!len && !dev->endpoints[endpoint_number].zlp_pending)
+    if (!len)
         return;
 
-    u32 pkt_count = (len + 511) / 512;
-    if (dev->ep0_buffer_len % 512 == 0) {
-        pkt_count++;
-        dev->endpoints[endpoint_number].zlp_pending = 1;
-    }
+    /*
+     * A transfer that ends on a full packet with nothing queued after it needs a
+     * zero-length packet, or a host read that asked for more keeps waiting. Send it
+     * as a transfer of its own once the data is out, as Linux's dwc2 gadget does.
+     */
+    dev->endpoints[endpoint_number].zlp_pending =
+        !(len % BULK_EP_MAX_PACKET_SIZE) && !ringbuffer_get_used(device2host);
+
+    u32 pkt_count = (len + BULK_EP_MAX_PACKET_SIZE - 1) / BULK_EP_MAX_PACKET_SIZE;
     usb_debug_printf("cdc_start_bulk_in_xfer: hw_send(%lu, %u) from endpoint_index=%u\n", len,
                      pkt_count, endpoint_number);
     usb_dwc2_ep_hw_send(dev, endpoint_number, len, pkt_count);
     dev->endpoints[endpoint_number].xfer_in_progress = true;
-    // dev->endpoints[endpoint_number].zlp_pending = (len % 512) == 0;
-    // USB_DEBUG_PRINT_REGISTERS(dev);
 }
 
 static u32 usb_dwc2_cdc_bulk_out_received(dwc2_dev_t *dev, u8 ep)
@@ -1410,11 +1420,9 @@ static void usb_dwc2_handle_interrupts_ep(dwc2_dev_t *dev)
                          diepint);
         // usb_debug_printf("dev->endpoints[USB_LEP_CDC_BULK_OUT].xfer_buffer at %p\n",
         //                  dev->endpoints[USB_LEP_CDC_BULK_OUT].xfer_buffer);
-        dev->endpoints[USB_LEP_CDC_BULK_IN].xfer_in_progress = false;
-        // usb_dwc2_cdc_start_bulk_out_xfer(dev, USB_LEP_CDC_BULK_OUT);
-        // usb_debug_printf("ep1 send done, remain %u bytes\n",
-        // ringbuffer_get_used(usb_dwc2_cdc_get_ringbuffer(dev, USB_LEP_CDC_BULK_IN)) );
-        if (ringbuffer_get_used(usb_dwc2_cdc_get_ringbuffer(dev, USB_LEP_CDC_BULK_IN))) {
+        /* Only a completed transfer may start the next one or its zero-length packet. */
+        if (diepint & DWC2_DIEPINT_XferCompl) {
+            dev->endpoints[USB_LEP_CDC_BULK_IN].xfer_in_progress = false;
             usb_dwc2_cdc_start_bulk_in_xfer(dev, USB_LEP_CDC_BULK_IN);
         }
     }
@@ -1438,11 +1446,9 @@ static void usb_dwc2_handle_interrupts_ep(dwc2_dev_t *dev)
                          diepint);
         // usb_debug_printf("dev->endpoints[USB_LEP_CDC_BULK_OUT_2].xfer_buffer at %p\n",
         //                  dev->endpoints[USB_LEP_CDC_BULK_OUT_2].xfer_buffer);
-        dev->endpoints[USB_LEP_CDC_BULK_IN_2].xfer_in_progress = false;
-        // usb_dwc2_cdc_start_bulk_out_xfer(dev, USB_LEP_CDC_BULK_OUT_2);
-        // usb_debug_printf("ep1 send done, remain %u bytes\n",
-        // ringbuffer_get_used(usb_dwc2_cdc_get_ringbuffer(dev, USB_LEP_CDC_BULK_IN_2)) );
-        if (ringbuffer_get_used(usb_dwc2_cdc_get_ringbuffer(dev, USB_LEP_CDC_BULK_IN_2))) {
+        /* Only a completed transfer may start the next one or its zero-length packet. */
+        if (diepint & DWC2_DIEPINT_XferCompl) {
+            dev->endpoints[USB_LEP_CDC_BULK_IN_2].xfer_in_progress = false;
             usb_dwc2_cdc_start_bulk_in_xfer(dev, USB_LEP_CDC_BULK_IN_2);
         }
     }
@@ -1564,6 +1570,7 @@ static void usb_dwc2_ep_abort(dwc2_dev_t *dev, u8 ep)
 {
     dev->endpoints[ep].in_flight = 0;
     dev->endpoints[ep].xfer_in_progress = 0;
+    dev->endpoints[ep].zlp_pending = false;
     u8 pep = phyEndpoints[ep];
     if (pep & 0x80) { // dir_in
         pep &= 0xf;
