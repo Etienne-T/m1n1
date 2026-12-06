@@ -143,7 +143,8 @@ enum ep0_state {
     USB_DWC2_EP0_STATE_DATA_RECV_STATUS,
     USB_DWC2_EP0_STATE_DATA_RECV_STATUS_DONE,
     USB_DWC2_EP0_STATE_DATA_SEND_STATUS,
-    USB_DWC2_EP0_STATE_DATA_SEND_STATUS_DONE
+    USB_DWC2_EP0_STATE_DATA_SEND_STATUS_DONE,
+    USB_DWC2_EP0_STATE_DATA_SEND_ZLP
 };
 
 typedef struct dwc2_endpoint {
@@ -170,6 +171,8 @@ typedef struct dwc2_dev {
     enum ep0_state ep0_state;
     const void *ep0_buffer;
     u32 ep0_buffer_len;
+    /* The IN data stage still owes the host a zero-length packet. */
+    bool ep0_zlp;
     void *ep0_read_buffer;
     void *dma_page_p;
     void *bulk_out_buffer[2];
@@ -466,6 +469,7 @@ static const char *ep0_state_names[] = {
     "STATE_DATA_RECV_STATUS_DONE",
     "STATE_DATA_SEND_STATUS",
     "STATE_DATA_SEND_STATUS_DONE",
+    "STATE_DATA_SEND_ZLP",
 };
 
 static void usb_set_address(dwc2_dev_t *dev, u8 address);
@@ -906,11 +910,20 @@ static int usb_dwc2_ep0_start_data_send_phase(dwc2_dev_t *dev)
     // dev->ep0_buffer_len);
     memset(dev->endpoints[USB_LEP_CTRL_IN].xfer_buffer, 0, 64);
     memcpy(dev->endpoints[USB_LEP_CTRL_IN].xfer_buffer, dev->ep0_buffer, dev->ep0_buffer_len);
-    u32 pkt_count = (dev->ep0_buffer_len + 63) / 64;
-    if (dev->ep0_buffer_len % 64 == 0) {
-        pkt_count++;
-    }
-    usb_dwc2_ep_hw_send(dev, USB_LEP_CTRL_IN, dev->ep0_buffer_len, pkt_count);
+
+    u32 len = dev->ep0_buffer_len;
+    u32 pkt_count = len ? (len + 63) / 64 : 1;
+
+    /*
+     * A reply shorter than the host asked for that ends on a full packet
+     * needs a zero-length packet after it, or the host keeps waiting for the
+     * rest. Program that packet as a transfer of its own once the data is
+     * out, not as an extra count in the data transfer's PktCnt, as Linux's
+     * dwc2 gadget driver does.
+     */
+    dev->ep0_zlp = len && !(len % 64) && len < dev->setup_pkt->raw.wLength;
+
+    usb_dwc2_ep_hw_send(dev, USB_LEP_CTRL_IN, len, pkt_count);
     return 0;
 }
 
@@ -1126,7 +1139,12 @@ static void usb_dwc2_ep0_handle_xfer_done(dwc2_dev_t *dev)
             break;
 
         case USB_DWC2_EP0_STATE_DATA_SEND_DONE:
-            dev->ep0_state = USB_DWC2_EP0_STATE_DATA_RECV_STATUS;
+            if (dev->ep0_zlp) {
+                dev->ep0_zlp = false;
+                dev->ep0_state = USB_DWC2_EP0_STATE_DATA_SEND_ZLP;
+            } else {
+                dev->ep0_state = USB_DWC2_EP0_STATE_DATA_RECV_STATUS;
+            }
             break;
 
         case USB_DWC2_EP0_STATE_DATA_RECV_DONE:
@@ -1161,6 +1179,11 @@ static void usb_dwc2_ep0_handle_xfer_not_ready(dwc2_dev_t *dev)
         case USB_DWC2_EP0_STATE_DATA_SEND:
             if (usb_dwc2_ep0_start_data_send_phase(dev))
                 usb_debug_printf("cannot start xtrl xfer data phase for EP 1.\n");
+            dev->ep0_state = USB_DWC2_EP0_STATE_DATA_SEND_DONE;
+            break;
+
+        case USB_DWC2_EP0_STATE_DATA_SEND_ZLP:
+            usb_dwc2_ep_hw_send(dev, USB_LEP_CTRL_IN, 0, 1);
             dev->ep0_state = USB_DWC2_EP0_STATE_DATA_SEND_DONE;
             break;
 
