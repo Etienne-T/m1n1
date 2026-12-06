@@ -1532,6 +1532,18 @@ static void usb_dwc2_handle_usbrst(dwc2_dev_t *dev)
     write32(dev->regs + DWC2_DTXFSIZ(2), 0x0040022b);                         // 256 bytes
     write32(dev->regs + DWC2_DTXFSIZ(3), 0x0040022b);                         // 256 bytes
     write32(dev->regs + DWC2_DTXFSIZ(4), 0x0040022b);                         // 256 bytes
+
+    /*
+     * Flush the FIFOs after resizing them, as Linux does in
+     * dwc2_hsotg_init_fifo(). Without this, S5L8960X stops responding after
+     * about 1536 words of OUT traffic.
+     */
+    if (poll32(dev->regs + DWC2_GRSTCTL, DWC2_GRSTCTL_AHBIDLE, DWC2_GRSTCTL_AHBIDLE, 1000))
+        usb_error_printf("AHB idle timed out before FIFO flush\n");
+    write32(dev->regs + DWC2_GRSTCTL,
+            DWC2_GRSTCTL_TXFNUM_ALL | DWC2_GRSTCTL_TXFFLSH | DWC2_GRSTCTL_RXFFLSH);
+    if (poll32(dev->regs + DWC2_GRSTCTL, DWC2_GRSTCTL_TXFFLSH | DWC2_GRSTCTL_RXFFLSH, 0, 1000))
+        usb_error_printf("FIFO flush timed out\n");
     write32(dev->regs + DWC2_DOEPCTL(0), 0);
     write32(dev->regs + DWC2_DIEPCTL(0), 0);
     write32(dev->regs + DWC2_GINTSTS,
