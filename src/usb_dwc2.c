@@ -85,7 +85,6 @@ void a32_diag_usb(u32 rgb, const char *l1, const char *l2);
 
 #define XFER_BUFFER_BYTES_PER_EP (XFER_BUFFER_SIZE / MAX_ENDPOINTS)
 
-#define XFER_SIZE SZ_16K
 /* One bulk OUT transfer: many packets, with no software between them. */
 #define BULK_OUT_XFER_SIZE (1 << 17)
 
@@ -1233,8 +1232,9 @@ static void usb_dwc2_cdc_start_bulk_in_xfer(dwc2_dev_t *dev, u8 endpoint_number)
     if (!device2host)
         return;
 
+    /* The bulk IN endpoints transfer from their DMA_BUFFER_SIZE slot of the DMA page. */
     size_t len =
-        ringbuffer_read(dev->endpoints[endpoint_number].xfer_buffer, XFER_SIZE, device2host);
+        ringbuffer_read(dev->endpoints[endpoint_number].xfer_buffer, DMA_BUFFER_SIZE, device2host);
 
     if (!len && !dev->endpoints[endpoint_number].zlp_pending)
         return;
